@@ -2,8 +2,8 @@
 # ----------------------------------------------------------------------------
 # procmon/deploy/linux/setup.sh
 # Sets up an Ubuntu/Debian machine to run procmon and the projects it controls, for the signed-in user. Nothing here
-# uses sudo: the system packages it needs are checked first, and if one is missing it prints the one apt line to run
-# and stops (exit 3). Asked 11/27: "can you please set up a procmon for this linux box".
+# uses sudo: without the postgresql package, Postgres's own packages are downloaded and unpacked in the data folder;
+# if python3-venv is missing it prints the one apt line to run and stops (exit 3). Asked 11/27: "can you please set up a procmon for this linux box".
 #
 #   Postgres   its own cluster in ~/.local/share/procmon-node/pgdata, user admin, 127.0.0.1:<port> only (default
 #              5433, like the Mac); the binaries come from the postgresql package
@@ -27,24 +27,43 @@ PGDATA="$BASE/pgdata"
 UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 step() { echo "== $*"; }
 
-# ---- what the system needs (installed once, by the user, with sudo) ------------------------------------------------
+# ---- what the system needs ----------------------------------------------------------------------------------------
+mkdir -p "$BASE/run" "$BASE/logs" "$ROOT" "$UNITS"
+chmod 700 "$BASE"
+# Postgres: the system's when the postgresql package is installed; otherwise its packages are downloaded (apt-get
+# download needs no sudo) and unpacked into $BASE/pg, so nothing waits on someone typing the password.
 PGBIN="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1 || true)"
+PGLIB=""
+if [ -z "$PGBIN" ] || [ ! -x "$PGBIN/initdb" ]; then
+  PGBIN="$(ls -d "$BASE"/pg/usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1 || true)"
+  if [ -z "$PGBIN" ] && command -v apt-get >/dev/null; then
+    step "Downloading Postgres into $BASE/pg (no sudo)"
+    major="$(apt-cache search --names-only '^postgresql-[0-9]+$' 2>/dev/null | sed -E 's/^postgresql-([0-9]+).*/\1/' | sort -n | tail -1)"
+    dl="$(mktemp -d)"
+    (cd "$dl" && apt-get download -q "postgresql-$major" "postgresql-client-$major" libpq5 >/dev/null)
+    for deb in "$dl"/*.deb; do dpkg-deb -x "$deb" "$BASE/pg"; done
+    rm -rf "$dl"
+    PGBIN="$(ls -d "$BASE"/pg/usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1 || true)"
+  fi
+  PGLIB="$(ls -d "$BASE"/pg/usr/lib/*-linux-gnu 2>/dev/null | head -1 || true)"
+  [ -n "$PGLIB" ] && export LD_LIBRARY_PATH="$PGLIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 missing=()
-python3 -c 'import ensurepip, venv' 2>/dev/null || missing+=(python3-venv)
+python3 -c 'import venv' 2>/dev/null && python3 -m venv --help >/dev/null 2>&1 || missing+=(python3-venv)
 [ -n "$PGBIN" ] && [ -x "$PGBIN/initdb" ] || missing+=(postgresql)
 if [ ${#missing[@]} -gt 0 ]; then
   echo "NEEDS: sudo apt-get install -y ${missing[*]}"
   exit 3
 fi
-mkdir -p "$BASE/run" "$BASE/logs" "$ROOT" "$UNITS"
-chmod 700 "$BASE"
+ENVLINE=""
+[ -n "$PGLIB" ] && ENVLINE="Environment=LD_LIBRARY_PATH=$PGLIB"
 
 # ---- Postgres: a cluster of our own -----------------------------------------------------------------------------------
 if [ ! -f "$PGDATA/PG_VERSION" ]; then
   step "Creating the database cluster (user admin, 127.0.0.1:$PGPORT only)"
   "$PGBIN/initdb" -D "$PGDATA" -U admin -A trust -E UTF8 --locale=C >/dev/null
   # The package's socket folder (/var/run/postgresql) belongs to the postgres user, so ours lives in $BASE/run.
-  printf "\nlisten_addresses = 'localhost'\nport = %s\nmax_connections = 60\nunix_socket_directories = '%s'\n" \
+  printf "\nlisten_addresses = 'localhost'\nport = %s\nmax_connections = 60\njit = off\nunix_socket_directories = '%s'\n" \
     "$PGPORT" "$BASE/run" >> "$PGDATA/postgresql.conf"
 fi
 
@@ -99,6 +118,7 @@ cat > "$UNITS/procmon-pg.service" <<EOF
 Description=Postgres for procmon (127.0.0.1:$PGPORT)
 
 [Service]
+$ENVLINE
 ExecStart=$PGBIN/postgres -D $PGDATA
 ExecReload=/bin/kill -HUP \$MAINPID
 KillSignal=SIGINT
@@ -117,6 +137,7 @@ Requires=procmon-pg.service
 After=procmon-pg.service network-online.target
 
 [Service]
+$ENVLINE
 WorkingDirectory=$ROOT
 # pg_isready answers at once (its -t is a connect timeout, not a wait), so ask until Postgres is up
 ExecStartPre=/bin/sh -c 'for i in \$(seq 60); do $PGBIN/pg_isready -q -h 127.0.0.1 -p $PGPORT && exit 0; sleep 1; done; exit 1'
