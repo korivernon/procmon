@@ -1258,4 +1258,5 @@ def create_app():
 
 if __name__ == "__main__":
     create_app()
-    app.run(host="0.0.0.0", port=int(os.environ.get("PROCMON_PORT", 8600)), debug=False)
+    # PROCMON_HOST=127.0.0.1 keeps it off the local network (the Linux box); unset = every interface, as before.
+    app.run(host=os.environ.get("PROCMON_HOST", "0.0.0.0"), port=int(os.environ.get("PROCMON_PORT", 8600)), debug=False)
