@@ -105,6 +105,7 @@ from sqlalchemy import func, text
 from procmon import ai_env
 from procmon import ai_recap
 from procmon import ai_usage
+from procmon import claude_usage
 from procmon import emailer
 from procmon import machine
 from procmon import photon_client
@@ -755,6 +756,19 @@ def api_ai_summary():
     return jsonify(ai_usage.summary())
 
 
+@app.route("/claude")
+@login_required
+def claude_dashboard():
+    """Claude Code on the subscription: the live 5-hour window, the pace to keep, and the trend (claude_usage.py)."""
+    return render_template("claude.html")
+
+
+@app.route("/api/claude/usage")
+@login_required
+def api_claude_usage():
+    return jsonify(claude_usage.report())
+
+
 @app.route("/api/ai/lever", methods=["POST"])
 @login_required
 def api_ai_lever():
@@ -1253,6 +1267,7 @@ def create_app():
     scheduler.start()
     threading.Thread(target=_reconcile_loop, daemon=True).start()
     threading.Thread(target=usage_tracker.sample_loop, daemon=True).start()
+    threading.Thread(target=claude_usage.refresh, daemon=True).start()     # the first full read takes ~15s
     return app
 
 

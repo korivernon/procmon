@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% block title %}Claude -- procmon{% endblock %}
+{% block body %}
+<div class="topbar">
+  <h1>Claude</h1>
+  <a href="{{ url_for('dashboard') }}" class="btn">&larr; All projects</a>
+</div>
+
+<div class="muted" style="margin-bottom:12px;">
+  Claude Code on your plan, from the sessions' own transcripts. Usage is counted in API-price dollars, the same unit as
+  your limit, which is learned from the times you hit it. No AI writes any of this. Updates every 30 seconds.
+</div>
+
+<div id="live" class="card"><div class="muted">Reading your transcripts&hellip; the first read takes about 15 seconds.</div></div>
+<div id="advice"></div>
+<div id="week" class="card" style="display:none"></div>
+
+<h2 style="font-size:1.05em">Every day</h2>
+<div id="days" class="card"></div>
+<h2 style="font-size:1.05em">Time of day</h2>
+<div id="hours" class="card"></div>
+<h2 style="font-size:1.05em">Recent windows</h2>
+<div id="windows" class="card"></div>
+<h2 style="font-size:1.05em">Models</h2>
+<div id="models" class="card"></div>
+<h2 style="font-size:1.05em">Your limit</h2>
+<div id="limit" class="card"></div>
+
+<style>
+  .big { font-size:1.6em; font-weight:700; font-variant-numeric:tabular-nums; }
+  .gauge { position:relative; height:22px; border-radius:11px; background:#23262f; overflow:hidden; margin:12px 0 6px; }
+  .gauge .used { position:absolute; left:0; top:0; bottom:0; background:#2f6fed; }
+  .gauge .proj { position:absolute; top:0; bottom:0; background:repeating-linear-gradient(45deg,#2f6fed55 0 6px,transparent 6px 12px); }
+  .gauge .over { background:repeating-linear-gradient(45deg,#ff453a66 0 6px,transparent 6px 12px); }
+  .gauge .tick { position:absolute; top:-2px; bottom:-2px; width:2px; background:var(--text); }
+  .legend { display:flex; justify-content:space-between; font-size:0.8em; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin-top:12px; }
+  .stat .v { font-weight:600; font-variant-numeric:tabular-nums; }
+  .stat .k { font-size:0.75em; color:var(--muted); }
+  .say { padding:10px 14px; border-left:3px solid #2f6fed; background:var(--card); border-radius:8px; margin-bottom:8px; }
+  .say.warn { border-left-color:var(--amber); }
+  .say.good { border-left-color:var(--green); }
+  .bars { display:flex; align-items:flex-end; gap:2px; height:110px; }
+  .bars .b { flex:1; background:#2f6fed; border-radius:2px 2px 0 0; min-height:1px; position:relative; }
+  .bars .b.hit { background:var(--amber); }
+  .bars .b.today { background:#6ea8fe; }
+  .axis { display:flex; justify-content:space-between; font-size:0.7em; color:var(--muted); margin-top:4px; }
+  .wrow { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,2fr) 92px; gap:10px; align-items:center; padding:6px 0;
+          border-bottom:1px solid var(--border); font-size:0.88em; }
+  .wrow:last-child { border-bottom:none; }
+  .wbar { height:8px; border-radius:4px; background:#23262f; overflow:hidden; }
+  .wbar > div { height:100%; background:#2f6fed; }
+  .wbar > div.hit { background:var(--amber); }
+  .num { font-variant-numeric:tabular-nums; text-align:right; white-space:nowrap; }
+  .tip { font-size:0.75em; color:var(--muted); }
+</style>
+
+<script>
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const usd = v => v == null ? "--" : v >= 10 ? `$${Math.round(v).toLocaleString("en-US")}` : `$${v.toFixed(2)}`;
+const clock = iso => new Date(iso).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}).replace(":00", "").toLowerCase();
+const dayname = iso => new Date(iso).toLocaleDateString([], {weekday: "short", month: "short", day: "numeric"});
+const dur = mins => { mins = Math.max(0, Math.round(mins)); return mins >= 60 ? `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, "0")}m` : `${mins} min`; };
+const short = m => m.replace(/^claude-/, "").replace(/-(\d)-(\d)$/, " $1.$2").replace(/-(\d)$/, " $1");
+let data = null;
+
+function live(r) {
+  const p = r.pace, el = document.getElementById("live");
+  if (!p.open) {
+    el.innerHTML = `<div class="muted">No window open</div><div class="big">Ready</div>
+      <div class="muted">Your next message starts a 5-hour window that resets at ${clock(p.would_reset)}.
+      ${r.limit ? `A full window is worth about ${usd(r.limit)}.` : ""}</div>`;
+    return;
+  }
+  const lim = r.limit, used = p.used;
+  const leftMin = (new Date(p.reset) - Date.now()) / 60000;
+  const pct = x => lim ? Math.min(100, x / lim * 100) : 0;
+  const timePct = Math.min(100, (5 * 60 - leftMin) / (5 * 60) * 100);
+  const proj = p.projected != null ? p.projected : used;
+  const over = lim && proj > lim;
+  el.innerHTML = `
+    <div class="row"><div><div class="muted">This window${p.hit ? " &middot; <span style='color:var(--amber)'>limit hit</span>" : ""}</div>
+      <div class="big">${usd(used)}${lim ? ` <span class="muted" style="font-size:0.55em;font-weight:400">of ~${usd(lim)} &middot; ${pct(used).toFixed(0)}%</span>` : ""}</div></div>
+      <div style="text-align:right"><div class="muted">Resets</div><div class="big" style="font-size:1.2em">${clock(p.reset)}</div>
+      <div class="muted">in ${dur(leftMin)}</div></div></div>
+    ${lim ? `<div class="gauge" title="Solid: used. Striped: where this pace ends the window. Line: how far through the 5 hours you are.">
+      <div class="proj ${over ? "over" : ""}" style="left:${pct(used)}%;width:${Math.max(0, pct(proj) - pct(used))}%"></div>
+      <div class="used" style="width:${pct(used)}%"></div>
+      <div class="tick" style="left:calc(${timePct}% - 1px)"></div></div>
+      <div class="legend"><span>${clock(p.start)}</span><span>${over ? `at this pace: limit at ${clock(p.hit_at)}` : `at this pace: ~${(p.projected_pct || 0).toFixed(0)}% by reset`}</span><span>${clock(p.reset)}</span></div>` : ""}
+    <div class="stats">
+      <div class="stat"><div class="v">${usd(p.rate_now)}/h</div><div class="k">pace now (last 30 min)</div></div>
+      <div class="stat"><div class="v">${usd(p.rate_window)}/h</div><div class="k">average this window</div></div>
+      ${p.need_rate != null ? `<div class="stat"><div class="v">${usd(p.need_rate)}/h</div><div class="k">to end at the limit, right at reset</div></div>
+      <div class="stat"><div class="v">${usd(p.room)}</div><div class="k">left in this window</div></div>` : ""}
+      <div class="stat"><div class="v">${p.sessions}</div><div class="k">sessions in this window</div></div>
+      <div class="stat"><div class="v">${dur(p.idle_min)}</div><div class="k">since the last reply</div></div>
+    </div>`;
+}
+
+function advice(r) {
+  const p = r.pace, over = p.open && r.limit && p.projected > r.limit && !p.hit;
+  const under = p.open && r.limit && !p.hit && p.projected != null && p.projected < 0.8 * r.limit;
+  document.getElementById("advice").innerHTML = p.advice.map((a, i) =>
+    `<div class="say ${i === 0 ? (over || p.hit ? "warn" : under ? "" : "good") : ""}">${esc(a)}</div>`).join("") +
+    r.trend.map(t => `<div class="say" style="border-left-color:var(--border)">${esc(t)}</div>`).join("");
+}
+
+function week(r) {
+  const w = r.week, el = document.getElementById("week");
+  el.style.display = "";
+  const change = w.prev ? `${w.used >= w.prev ? "+" : "−"}${Math.abs((w.used - w.prev) / w.prev * 100).toFixed(0)}%` : "--";
+  el.innerHTML = `<div class="stats" style="margin-top:0">
+    <div class="stat"><div class="v">${usd(w.used)}</div><div class="k">last 7 days</div></div>
+    <div class="stat"><div class="v">${change}</div><div class="k">vs the 7 before (${usd(w.prev)})</div></div>
+    <div class="stat"><div class="v">${w.windows}</div><div class="k">windows opened</div></div>
+    <div class="stat"><div class="v">${w.util == null ? "--" : w.util.toFixed(0) + "%"}</div><div class="k">of the limit used, per closed window</div></div>
+  </div><div class="tip" style="margin-top:8px">Your plan has a weekly limit too. You haven't hit it on record, so it isn't paced here.</div>`;
+}
+
+function days(r) {
+  const rows = r.days.slice(-30), max = Math.max(1, ...rows.map(d => d.used));
+  const today = new Date().toLocaleDateString("en-CA");
+  document.getElementById("days").innerHTML = `<div class="bars">${rows.map(d =>
+    `<div class="b ${d.hits ? "hit" : ""} ${d.day === today ? "today" : ""}" style="height:${d.used / max * 100}%"
+      title="${esc(dayname(d.day + "T12:00"))}: ${usd(d.used)}, ${d.windows} window${d.windows === 1 ? "" : "s"}${d.hits ? ", hit the limit" : ""}"></div>`).join("")}</div>
+    <div class="axis"><span>${rows.length ? dayname(rows[0].day + "T12:00") : ""}</span><span>peak ${usd(max)}/day</span><span>today</span></div>
+    <div class="tip" style="margin-top:6px">Amber: a day you hit the limit. Tap or hover a bar for the day.</div>`;
+}
+
+function hours(r) {
+  const max = Math.max(0.01, ...r.hours);
+  document.getElementById("hours").innerHTML = `<div class="bars" style="height:70px">${r.hours.map((v, h) =>
+    `<div class="b" style="height:${v / max * 100}%" title="${h % 12 || 12}${h < 12 ? "am" : "pm"}: ${usd(v)} on an average day"></div>`).join("")}</div>
+    <div class="axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>11pm</span></div>`;
+}
+
+function windows(r) {
+  document.getElementById("windows").innerHTML = r.windows.slice(0, 20).map(w => {
+    const pct = w.pct == null ? 0 : Math.min(100, w.pct);
+    const top = w.top.map(([p]) => esc(p)).join(", ");
+    return `<div class="wrow"><div><div>${dayname(w.start)}</div><div class="tip">${clock(w.start)}–${clock(w.end)} &middot; ${w.sessions} session${w.sessions === 1 ? "" : "s"}</div></div>
+      <div><div class="wbar"><div class="${w.hit ? "hit" : ""}" style="width:${pct}%"></div></div><div class="tip" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${top}</div></div>
+      <div class="num">${usd(w.used)}<div class="tip">${w.hit ? "limit hit" : w.pct == null ? "" : w.pct.toFixed(0) + "%"}</div></div></div>`;
+  }).join("");
+}
+
+function models(r) {
+  const total = r.models.reduce((a, m) => a + m.used, 0) || 1;
+  document.getElementById("models").innerHTML = r.models.filter(m => m.used >= 0.5).map(m =>
+    `<div class="wrow"><div>${esc(short(m.model))}</div><div class="wbar"><div style="width:${m.used / total * 100}%"></div></div>
+      <div class="num">${usd(m.used)} <span class="tip">${(m.used / total * 100).toFixed(0)}%</span></div></div>`).join("") +
+    (r.unpriced ? `<div class="tip" style="margin-top:6px">${r.unpriced} replies from a model with no list price aren't counted.</div>` : "");
+}
+
+function limit(r) {
+  document.getElementById("limit").innerHTML = `<div class="row"><div><div class="big" style="font-size:1.2em">~${usd(r.limit)}</div>
+    <div class="muted">per 5-hour window: ${esc(r.limit_basis)}</div></div></div>
+    ${r.readings.slice().reverse().map(x => `<div class="wrow" style="grid-template-columns:1fr auto"><div>${dayname(x.at)} ${clock(x.at)}</div><div class="num">${usd(x.used)} when it hit</div></div>`).join("")}
+    <div class="tip" style="margin-top:6px">An estimate: chats on claude.ai use the same limit but aren't in these transcripts, and the limit
+      isn't exactly API price. Each new hit refines it.</div>`;
+}
+
+function render() {
+  if (!data) return;
+  live(data); advice(data); week(data); days(data); hours(data); windows(data); models(data); limit(data);
+}
+
+async function load() {
+  try {
+    const res = await fetch("{{ url_for('api_claude_usage') }}");
+    if (res.ok) { data = await res.json(); render(); }
+  } catch (e) { /* the next tick tries again */ }
+}
+load();
+setInterval(load, 30000);
+setInterval(() => data && live(data), 15000);       // the countdown moves between reads
+</script>
+{% endblock %}

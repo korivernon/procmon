@@ -32,6 +32,7 @@ PRICES = {
     "claude-opus-5-5": (4.00, 20.00, 0.20),
     "claude-fable-5": (10.00, 50.00, None),
     "claude-fable-5-1": (10.00, 50.00, 0.25),
+    "claude-fable-5-2": (8.00, 40.00, 0.20),          # claude-api reference, 2026-12-04
 }
 CACHE_WRITE_MULTIPLIER = 1.25
 CACHE_READ_MULTIPLIER = 0.10

@@ -1,0 +1,93 @@
+"""claude_usage.py: windows, limit readings and pace on made-up transcripts. Run:
+cd ~/Development && python3 procmon/tests/claude_usage_check.py"""
+import json, os, sys, tempfile
+from datetime import datetime, timedelta, timezone
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+os.environ.pop("PROCMON_CLAUDE_WINDOW_LIMIT", None)
+from procmon import claude_usage as cu
+
+MODEL = "claude-sonnet-5-5"                     # $10 per million output tokens, so 100k output = $1
+
+
+def reply(t, dollars, mid, sid="s1"):
+    return {"type": "assistant", "timestamp": t.isoformat().replace("+00:00", "Z"), "sessionId": sid,
+            "message": {"id": mid, "model": MODEL, "usage": {"input_tokens": 0, "output_tokens": int(dollars * 100_000)}}}
+
+
+def hit(t, text):
+    return {"type": "assistant", "error": "rate_limit", "timestamp": t.isoformat().replace("+00:00", "Z"),
+            "message": {"model": "<synthetic>", "content": [{"type": "text", "text": text}]}}
+
+
+now = datetime.now(timezone.utc).replace(microsecond=0)
+base = cu._floor(now - timedelta(days=2))
+old_start = base                                # first reply at base+3 min floors back to base
+reset_text = (old_start + cu.WINDOW).astimezone(cu.ET).strftime("%-I:%M%p").lower()
+
+with tempfile.TemporaryDirectory() as root:
+    proj = os.path.join(root, "-Users-me-Development-pomtrader")
+    os.makedirs(os.path.join(proj, "abc", "subagents"))
+    rows = [
+        reply(base + timedelta(minutes=3), 20, "m1"),
+        reply(base + timedelta(minutes=60), 5, "m2"),          # an early copy of m2's usage ...
+        reply(base + timedelta(minutes=60), 40, "m2"),         # ... and the final one: counted once, at $40
+        hit(base + timedelta(minutes=90), f"You've hit your session limit · resets {reset_text} (America/New_York)"),
+        reply(base + timedelta(minutes=100), 3, "m3"),         # after the hit: in the window, not in the reading
+        reply(now - timedelta(minutes=50), 10, "m4", "s2"),    # the open window
+    ]
+    with open(os.path.join(proj, "s1.jsonl"), "w") as f:
+        f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        f.write('{"type": "assistant", "half a line')         # still being written: skipped until it ends
+    other = os.path.join(root, "-Users-me-Development-forkast")
+    os.makedirs(os.path.join(other, "xyz", "subagents"))
+    with open(os.path.join(other, "xyz", "subagents", "a.jsonl"), "w") as f:
+        f.write(json.dumps(reply(now - timedelta(minutes=10), 15, "m5", "s3")) + "\n")
+
+    cu.PROJECTS = root
+    cu._files.clear(); cu._responses.clear(); cu._hits.clear()
+    cu.refresh()
+    ws = cu.windows()
+    assert len(ws) == 2, ws
+    old, cur = ws
+    assert old["start"] == old_start and old["end"] == old_start + cu.WINDOW, (old["start"], old["end"])
+    assert abs(old["used"] - 63) < 1e-6 and old["responses"] == 3          # m2 once, m3 after the hit included
+    assert abs(old["used_at_hit"] - 60) < 1e-6 and old["kind"] == "5-hour"
+    lim = cu.limit_estimate(ws)
+    assert abs(lim["limit"] - 60) < 1e-6 and len(lim["readings"]) == 1, lim
+    assert cu.limit_estimate(ws, override="90")["limit"] == 90
+
+    assert cur["start"] == cu._floor(now - timedelta(minutes=50))
+    assert set(cur["projects"]) == {"pomtrader", "forkast"}, dict(cur["projects"])   # subagent files count too
+    assert abs(cur["used"] - 25) < 1e-6 and len(cur["sessions"]) == 2
+
+    # pace: $15 in the last 30 min = $30/h; $35 of room left, so the limit comes ~70 min from now, well before the reset
+    p = cu.pace(now=now, ws=ws, limit=60)
+    assert p["open"] and abs(p["rate_now"] - 30) < 1e-6 and abs(p["room"] - 35) < 1e-6, p
+    hit_at = datetime.fromisoformat(p["hit_at"])
+    assert abs((hit_at - (now + timedelta(minutes=70))).total_seconds()) < 2, p["hit_at"]
+    assert "hit the limit" in p["advice"][0] and "ease to about" in p["advice"][1], p["advice"]
+    left_h = (cur["end"] - now).total_seconds() / 3600
+    assert abs(p["need_rate"] - 35 / left_h) < 1e-6
+
+    # a big limit: on pace to leave some unused, so the advice is to use more
+    p = cu.pace(now=now, ws=ws, limit=1000)
+    assert "hit_at" not in p and "leaving $" in p["advice"][0] and "To use it all" in p["advice"][1], p["advice"]
+
+    # idle 40 min: the pace is 0, not slow, and the advice says nothing is running
+    p = cu.pace(now=now + timedelta(minutes=30), ws=ws, limit=1000)
+    assert p["rate_now"] == 0 and p["advice"][0].startswith("Nothing running"), p["advice"]
+
+    # no window open: what the next one is worth
+    p = cu.pace(now=cur["end"] + timedelta(minutes=5), ws=ws, limit=60)
+    assert not p["open"] and "$60" in p["advice"][1], p
+
+    # the whole report serializes
+    json.dumps(cu.report(now=now), default=None)
+
+    # the reset a limit message names, after the hit, in New York time
+    t = datetime(2026, 12, 4, 20, 0, tzinfo=timezone.utc)                    # 3pm ET
+    assert cu._reset_at(t, "resets 9:10pm (America/New_York)") == datetime(2026, 12, 5, 2, 10, tzinfo=timezone.utc)
+    assert cu._reset_at(t, "resets 2pm") == datetime(2026, 12, 5, 19, 0, tzinfo=timezone.utc)   # already past: tomorrow
+    assert cu._reset_at(t, "no time here") is None
+
+print("claude_usage ok")
