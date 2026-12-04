@@ -1,91 +1,159 @@
 {% extends "base.html" %}
 {% block title %}procmon{% endblock %}
+{% block head %}
+<style>
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .toolbar input[type=search] { width: 240px; padding: 8px 12px; }
+  @media (max-width: 760px) { .toolbar { width: 100%; } .toolbar input[type=search] { flex: 1; width: auto; } }
+  .proj { display: block; color: inherit; transition: border-color .15s, transform .15s; }
+  .proj:hover { border-color: var(--border-2); transform: translateY(-1px); }
+  .proj-h { display: flex; align-items: center; gap: 10px; }
+  .proj-h .name { font-size: 1.08rem; font-weight: 700; }
+  .proj-url { display: inline-block; margin-top: 3px; font-size: 0.8rem; color: var(--accent); max-width: 100%; }
+  .procs { margin-top: 12px; display: grid; gap: 2px; }
+  .proc { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 0.87rem; border-top: 1px solid var(--border); }
+  .proc:first-child { border-top: none; }
+  .proc .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .proc .st { font-size: 0.74rem; color: var(--muted); white-space: nowrap; }
+  .proc .st.red { color: var(--red); font-weight: 600; } .proc .st.amber { color: var(--amber); } .proc .st.green { color: var(--muted); }
+  .stat[data-filter] { cursor: pointer; transition: border-color .15s; }
+  .stat[data-filter]:hover, .stat.picked { border-color: var(--accent); }
+</style>
+{% endblock %}
 {% block body %}
-<div class="topbar">
-  <h1>procmon <span class="muted" style="font-size:0.5em; font-weight:400;">{{ machine.name }} · {% if machine.role == "live" %}<span style="color:var(--green)">live</span>{% else %}<span style="color:var(--amber)">standby</span>{% endif %}</span></h1>
-  <div class="actions">
-    <a href="{{ url_for('ai_dashboard') }}" class="btn">AI</a>
-    <a href="{{ url_for('claude_dashboard') }}" class="btn">Claude</a>
-    <a href="{{ url_for('usage_dashboard') }}" class="btn">Usage</a>
-    <form method="post" action="{{ url_for('logout') }}"><button type="submit">Log out</button></form>
+{% set all_procs = projects | map(attribute="processes") | sum(start=[]) %}
+<div class="page-head">
+  <div>
+    <h1>Projects</h1>
+    <p>{{ projects | length }} projects · {{ all_procs | length }} processes on {{ machine.name }}</p>
+  </div>
+  <div class="toolbar">
+    <input type="search" id="q" placeholder="Search" aria-label="Search">
+    <button type="button" class="primary" data-open="new-project">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New project
+    </button>
   </div>
 </div>
 
-<button type="button" class="primary" onclick="toggleNewProject()" style="margin-bottom:14px;">+ New project</button>
-<div class="card" id="new-project-form" style="display:none; margin-bottom:14px;">
-  <form method="post" action="{{ url_for('create_project') }}">
-    <label for="name">Project name</label>
-    <input type="text" id="name" name="name" required>
-    <button class="primary" type="submit">Create</button>
-  </form>
+<div class="stats" id="stats">
+  <div class="stat green" data-filter="running"><div class="v" id="n-running">–</div><div class="k">running</div></div>
+  <div class="stat red" data-filter="down"><div class="v" id="n-down">–</div><div class="k">down</div></div>
+  <div class="stat amber" data-filter="failing"><div class="v" id="n-failing">–</div><div class="k">scheduled runs failing</div></div>
+  <div class="stat" data-filter="stopped"><div class="v" id="n-stopped">–</div><div class="k">stopped or off here</div></div>
 </div>
 
-<div id="projects">
-{% for project in projects %}
-  {% set perpetual = project.processes | selectattr("run_mode", "equalto", "perpetual") | list %}
-  {% set scheduled = project.processes | selectattr("run_mode", "equalto", "scheduled") | list %}
-  <div class="card" data-project-id="{{ project.id }}">
-    <a href="{{ url_for('project_detail', project_id=project.id) }}" style="display:block; text-decoration:none; color:inherit;">
-      <div style="display:flex; align-items:center;">
+<div class="section">
+  <div class="grid" id="projects">
+  {% for project in projects | sort(attribute="name") %}
+    <a class="card proj" href="{{ url_for('project_detail', project_id=project.id) }}" data-project-id="{{ project.id }}"
+       data-search="{{ (project.name ~ ' ' ~ (project.processes | map(attribute='name') | join(' '))) | lower }}">
+      <div class="proj-h">
         <span class="dot {{ project.status }}" id="project-dot-{{ project.id }}"></span>
-        <div style="font-size:1.4em; font-weight:700;">{{ project.name }}</div>
+        <span class="name grow ellipsis">{{ project.name }}</span>
+        <span class="chip" id="project-chip-{{ project.id }}"></span>
       </div>
+      {% if project.public_url %}<span class="proj-url ellipsis" data-href="{{ project.public_url }}">{{ project.public_url | replace("https://", "") }} ↗</span>{% endif %}
+      {% if project.processes %}
+      <div class="procs">
+        {% for p in project.processes | sort(attribute="run_mode") %}
+        <div class="proc">
+          <span class="dot sm {{ p.status }}" id="dot-{{ p.id }}"></span>
+          <span class="nm">{{ p.name }}</span>
+          <span class="st" id="st-{{ p.id }}"></span>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="muted small" style="margin-top:10px">No processes yet</div>
+      {% endif %}
     </a>
-    {% if project.public_url %}
-    <a href="{{ project.public_url }}" target="_blank" rel="noopener" class="muted" style="display:inline-block; margin-top:4px; color:#6ea8fe;">{{ project.public_url | replace("https://", "") }} &#8599;</a>
-    {% endif %}
-    {% if perpetual %}
-    <div style="margin-top:10px;">
-      <div class="muted" style="margin-bottom:4px;">Perpetual</div>
-      {% for p in perpetual %}
-        <div style="display:flex; align-items:center; margin-bottom:3px;">
-          <span class="dot {{ p.status }}" id="dot-{{ p.id }}" style="width:8px; height:8px; margin-right:6px;"></span>
-          <span style="font-size:0.9em;">{{ p.name }}</span>
-        </div>
-      {% endfor %}
-    </div>
-    {% endif %}
-    {% if scheduled %}
-    <div style="margin-top:10px;">
-      <div class="muted" style="margin-bottom:4px;">Scheduled</div>
-      {% for p in scheduled %}
-        <div style="display:flex; align-items:center; margin-bottom:3px;">
-          <span class="dot {{ p.status }}" id="dot-{{ p.id }}" style="width:8px; height:8px; margin-right:6px;"></span>
-          <span style="font-size:0.9em;">{{ p.name }}</span>
-        </div>
-      {% endfor %}
-    </div>
-    {% endif %}
-    {% if not perpetual and not scheduled %}
-      <div class="muted" style="margin-top:8px;">No processes yet</div>
-    {% endif %}
+  {% endfor %}
   </div>
-{% endfor %}
+  <div class="empty" id="no-match" style="display:none">Nothing matches.</div>
+  {% if not projects %}<div class="empty">No projects yet. Add one to start managing its processes.</div>{% endif %}
 </div>
 
+<dialog id="new-project">
+  <form method="post" action="{{ url_for('create_project') }}">
+    <div class="dlg-h"><h2>New project</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <div class="dlg-b">
+      <div class="field"><label for="name">Name</label><input type="text" id="name" name="name" required autocomplete="off"></div>
+      <div class="actions" style="justify-content:flex-end"><button type="button" class="ghost" data-close>Cancel</button><button class="primary" type="submit">Create</button></div>
+    </div>
+  </form>
+</dialog>
+{% endblock %}
+
+{% block scripts %}
 <script>
-function toggleNewProject() {
-  const el = document.getElementById("new-project-form");
-  el.style.display = el.style.display === "none" ? "block" : "none";
+const initial = {{ projects | tojson }};
+let filter = null;
+
+function apply(projects) {
+  const counts = {running: 0, down: 0, failing: 0, stopped: 0, ok: 0};
+  const order = [];
+  for (const proj of projects) {
+    let worst = 0;
+    const kinds = new Set();
+    for (const p of proj.processes) {
+      const [label, cls, kind] = pm.status(p);
+      counts[kind] = (counts[kind] || 0) + 1;
+      kinds.add(kind);
+      worst = Math.max(worst, kind === "down" ? 2 : kind === "failing" ? 1 : 0);
+      const dot = document.getElementById("dot-" + p.id);
+      if (dot) dot.className = "dot sm " + p.status;
+      const st = document.getElementById("st-" + p.id);
+      if (st) { st.textContent = label; st.className = "st " + cls; }
+    }
+    const pd = document.getElementById("project-dot-" + proj.id);
+    if (pd) pd.className = "dot " + proj.status;
+    const chip = document.getElementById("project-chip-" + proj.id);
+    if (chip) {
+      const down = proj.processes.filter(p => pm.status(p)[2] === "down").length;
+      const up = proj.processes.filter(p => pm.status(p)[2] === "running").length;
+      chip.className = "chip " + (down ? "red" : up ? "green" : "");
+      chip.textContent = down ? `${down} down` : proj.processes.length ? `${up}/${proj.processes.length} up` : "empty";
+    }
+    const card = document.querySelector(`[data-project-id="${proj.id}"]`);
+    if (card) { card.dataset.kinds = [...kinds].join(" "); order.push([worst, proj.name.toLowerCase(), card]); }
+  }
+  for (const k of ["running", "down", "failing", "stopped"]) document.getElementById("n-" + k).textContent = counts[k] || 0;
+  // Anything down first, then failing scheduled runs, then the rest by name.
+  const grid = document.getElementById("projects");
+  order.sort((a, b) => b[0] - a[0] || a[1].localeCompare(b[1])).forEach(([, , card]) => grid.appendChild(card));
+  search();
 }
 
-// Live-ish status polling -- updates the project-level dot AND every
-// individual process dot within each card (both now carry real,
-// addressable ids), without a full page reload.
-async function refreshStatus() {
+function search() {
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  let shown = 0;
+  document.querySelectorAll("#projects > .proj").forEach(card => {
+    const ok = (!q || card.dataset.search.includes(q)) && (!filter || (card.dataset.kinds || "").split(" ").includes(filter));
+    card.style.display = ok ? "" : "none";
+    shown += ok;
+  });
+  document.getElementById("no-match").style.display = shown || !initial.length ? "none" : "";
+}
+
+document.getElementById("q").addEventListener("input", search);
+document.querySelectorAll(".stat[data-filter]").forEach(s => s.addEventListener("click", () => {
+  filter = filter === s.dataset.filter ? null : s.dataset.filter;
+  document.querySelectorAll(".stat[data-filter]").forEach(x => x.classList.toggle("picked", x.dataset.filter === filter));
+  search();
+}));
+// The public link sits inside the card's own link, so it opens on its own instead of following the card.
+document.getElementById("projects").addEventListener("click", ev => {
+  const url = ev.target.closest("[data-href]");
+  if (url) { ev.preventDefault(); window.open(url.dataset.href, "_blank", "noopener"); }
+});
+
+apply(initial);
+async function refresh() {
   try {
     const res = await fetch("{{ url_for('api_status') }}");
-    const projects = await res.json();
-    projects.forEach(proj => {
-      const projectDot = document.getElementById("project-dot-" + proj.id);
-      if (projectDot) projectDot.className = "dot " + proj.status;
-      proj.processes.forEach(p => {
-        const dot = document.getElementById("dot-" + p.id);
-        if (dot) dot.className = "dot " + p.status;
-      });
-    });
-  } catch (e) { /* silent -- a failed poll shouldn't disrupt the page */ }
+    if (res.ok) apply(await res.json());
+  } catch (e) { /* a missed poll just waits for the next one */ }
 }
-setInterval(refreshStatus, 5000);
+setInterval(refresh, 5000);
 </script>
 {% endblock %}

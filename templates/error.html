@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · procmon{% endblock %}
+{% block wrap_class %}narrow{% endblock %}
+{% block body %}
+<div class="card" style="margin-top:8vh; padding:24px">
+  <div class="row" style="gap:12px; align-items:flex-start">
+    <span class="chip {{ 'amber' if code < 500 else 'red' }}">{{ code }}</span>
+    <div class="grow">
+      <h2 style="margin-bottom:6px">{{ title }}</h2>
+      <p style="margin:0">{{ message }}</p>
+    </div>
+  </div>
+  <div class="actions" style="margin-top:18px">
+    {% if back %}<a class="btn primary" href="{{ back }}">Back</a>{% endif %}
+    <a class="btn" href="{{ url_for('dashboard') }}">All projects</a>
+  </div>
+</div>
+{% endblock %}

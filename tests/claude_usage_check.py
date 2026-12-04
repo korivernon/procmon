@@ -84,6 +84,49 @@ with tempfile.TemporaryDirectory() as root:
     # the whole report serializes
     json.dumps(cu.report(now=now), default=None)
 
+    # the pill: this window's share of a $60 limit is 25/60
+    os.environ["PROCMON_CLAUDE_WINDOW_LIMIT"] = "60"
+    s = cu.summary(now=now)
+    assert s["open"] and abs(s["pct"] - 25 / 60 * 100) < 1e-6 and "42% of the limit" in s["line"], s
+    assert s["reset_in"].endswith("m") and "limit comes at" in s["sub"], s
+    os.environ.pop("PROCMON_CLAUDE_WINDOW_LIMIT")
+
+    # Haiku tips: due only near the reset with a lot unused, asked once per window, never without a key
+    near = cur["end"] - timedelta(minutes=60)
+    quiet = cu.pace(now=near, ws=ws, limit=1000)                  # idle for a while: pace 0, ~$975 unused
+    assert cu.tip_due(quiet, 1000) and not cu.tip_due(cu.pace(now=near, ws=ws, limit=30), 30)
+    assert not cu.tip_due(cu.pace(now=now, ws=ws, limit=1000), 1000)          # 4h left: too early
+    key_was = os.environ.pop("ANTHROPIC_API_KEY", None)
+    t = cu.tip_for(quiet, ws, 1000, near)
+    assert t and not t["pending"] and "ANTHROPIC_API_KEY" in t["error"] and quiet["start"] not in cu._tips
+
+    class _Msgs:
+        calls = []
+        def create(self, **kw):
+            self.calls.append(kw)
+            block = type("B", (), {"type": "text", "text": "1. Run /process-issues in pomtrader\n- Start a test-suite fix\n• Review the open PR\nextra"})
+            return type("M", (), {"content": [block], "usage": type("U", (), {"input_tokens": 900, "output_tokens": 80})})
+    fake = type(sys)("anthropic")
+    fake.Anthropic = lambda **kw: type("C", (), {"messages": _Msgs()})()
+    sys.modules["anthropic"] = fake
+    os.environ["ANTHROPIC_API_KEY"] = "test-key"
+    t = cu.tip_for(quiet, ws, 1000, near)
+    assert t["pending"]
+    for _ in range(50):
+        if not cu._tips[quiet["start"]]["pending"]:
+            break
+        import time; time.sleep(0.05)
+    t = cu.tip_for(quiet, ws, 1000, near)
+    assert t["text"].split("\n") == ["Run /process-issues in pomtrader", "Start a test-suite fix", "Review the open PR"], t
+    assert t["cost"] and len(_Msgs.calls) == 1 and _Msgs.calls[0]["model"] == "claude-haiku-5-5"
+    assert "resets in 60 minutes" in _Msgs.calls[0]["messages"][0]["content"]
+    cu.tip_for(quiet, ws, 1000, near)
+    assert len(_Msgs.calls) == 1                                   # once per window
+    os.environ.pop("ANTHROPIC_API_KEY")
+    if key_was:
+        os.environ["ANTHROPIC_API_KEY"] = key_was
+    del sys.modules["anthropic"]
+
     # the reset a limit message names, after the hit, in New York time
     t = datetime(2026, 12, 4, 20, 0, tzinfo=timezone.utc)                    # 3pm ET
     assert cu._reset_at(t, "resets 9:10pm (America/New_York)") == datetime(2026, 12, 5, 2, 10, tzinfo=timezone.utc)

@@ -18,12 +18,17 @@
 #              weighs models and cache reads roughly as the plan does. The limit is the median of the recent readings,
 #              in the same unit, so the two always compare like with like. It is an estimate: chats on claude.ai count
 #              against the same limit but aren't in these transcripts.
+#
+#              The one AI call: when a window is in its last 90 minutes and on pace to leave 40%+ of the limit unused,
+#              Haiku is asked once for ideas to use the rest (asked 12/04: "if it notices that I'm getting close to
+#              expiration of my limits and I haven't used a lot, to use Haiku to suggest ways to maximize usage").
 # ----------------------------------------------------------------------------
 
 from __future__ import annotations
 
 import glob
 import json
+import logging
 import os
 import re
 import statistics
@@ -322,8 +327,9 @@ def report(now=None):
         best = sorted(hours.items(), key=lambda kv: -kv[1])[:3]
         trend.append("You use it most around " + ", ".join(
             datetime(2000, 1, 1, h).strftime("%-I%p").lower() for h, _ in sorted(best)) + ".")
+    p = pace(now, ws, limit)
     return {
-        "now": now.isoformat(), "pace": pace(now, ws, limit), "limit": limit, "limit_basis": lim["basis"],
+        "now": now.isoformat(), "pace": p, "limit": limit, "limit_basis": lim["basis"], "tip": tip_for(p, ws, limit, now),
         "readings": [{"at": r["at"].isoformat(), "used": r["used"]} for r in lim["readings"]][-10:],
         "trend": trend,
         "days": [{"day": k, **v} for k, v in sorted(days.items())],
@@ -337,6 +343,164 @@ def report(now=None):
         "week": {"used": wk_used, "prev": prev_used, "windows": len(week), "util": util(closed)},
         "unpriced": sum(w["unpriced"] for w in recent),
     }
+
+
+def summary(now=None):
+    """The short form for the header pill on every page and the card on /ai: this window's share of the limit."""
+    now = now or datetime.now(timezone.utc)
+    refresh()
+    ws = windows()
+    limit = limit_estimate(ws)["limit"]
+    p = pace(now, ws, limit)
+    tip = tip_for(p, ws, limit, now)
+    out = {"open": p["open"], "hit": bool(p.get("hit")), "limit": limit, "pct": None, "reset_in": None,
+           "tip": tip.get("text") if tip else None}
+    if not p["open"]:
+        out.update(pct=0.0 if limit else None, line="No window open",
+                   sub=(f"Your next message starts one. A full window is worth about ${limit:,.0f}." if limit
+                        else "Your next message starts one."),
+                   title="Claude Code: no 5-hour window open")
+        return out
+    left = datetime.fromisoformat(p["reset"]) - now
+    h, m = divmod(max(0, int(left.total_seconds() // 60)), 60)
+    out["reset_in"] = (f"{h}h {m}m" if m else f"{h}h") if h else f"{m}m"
+    if not limit:
+        out.update(line=f"${p['used']:,.0f} used", sub=f"Resets {_clock(datetime.fromisoformat(p['reset']))}, no limit on record yet",
+                   title="Claude Code: this window")
+        return out
+    out["pct"] = p["used"] / limit * 100
+    if p.get("hit"):
+        line = f"Limit hit · resets {_clock(datetime.fromisoformat(p['reset']))}"
+    else:
+        line = f"{out['pct']:.0f}% of the limit · ${p['used']:,.0f} of ~${limit:,.0f}"
+    sub = f"Resets {_clock(datetime.fromisoformat(p['reset']))} (in {_dur(left)})"
+    if not p.get("hit") and p.get("projected") is not None:
+        sub += (f" · at this pace the limit comes at {_clock(datetime.fromisoformat(p['hit_at']))}" if p.get("hit_at")
+                else f" · on pace for {p['projected_pct']:.0f}% by then")
+    out.update(line=line, sub=sub, title=f"Claude Code: {line}. {sub}.")
+    return out
+
+
+# ---- Haiku's ideas for the end of an under-used window -------------------------------------------------------------
+# The rules above say how much is left; when a window is about to reset with a lot of it unused, Haiku is asked once
+# (per window) for concrete ways to use it, from what's been worked on lately and the queues that exist. Costs a
+# fraction of a cent. PROCMON_CLAUDE_TIPS=off turns it off; it needs ANTHROPIC_API_KEY in procmon/.env.
+TIP_MODEL = "claude-haiku-5-5"
+TIP_LEFT_MIN = 90                   # only in the last 90 minutes of a window
+TIP_UNUSED_SHARE = 0.4              # ... and only when this pace leaves at least 40% of the limit unused
+_tips = {}                          # window start iso -> {"text", "error", "pending", "at", "cost"}
+_tips_lock = threading.Lock()
+
+
+def tip_due(p, limit):
+    if not (p.get("open") and limit) or p.get("hit") or p.get("projected") is None:
+        return False
+    return 5 <= p["left_min"] <= TIP_LEFT_MIN and limit - p["projected"] >= TIP_UNUSED_SHARE * limit
+
+
+def _tips_on():
+    return os.environ.get("PROCMON_CLAUDE_TIPS", "on").strip().lower() not in ("0", "off", "false", "no")
+
+
+def tip_for(p, ws, limit, now=None):
+    """This window's tip: the cached one, or start asking Haiku if one is due now. None when there's nothing to say."""
+    if not p.get("open"):
+        return None
+    key = p["start"]
+    with _tips_lock:
+        cached = _tips.get(key)
+        if cached is not None:
+            return dict(cached)
+        if not tip_due(p, limit) or not _tips_on():
+            return None
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            return {"text": None, "pending": False, "error": "Add ANTHROPIC_API_KEY to procmon/.env to get Haiku's ideas here."}
+        _tips[key] = {"text": None, "pending": True, "error": None, "at": None, "cost": None}
+    threading.Thread(target=_ask_haiku, args=(key, _tip_prompt(p, ws, limit, now or datetime.now(timezone.utc))),
+                     daemon=True).start()
+    return {"text": None, "pending": True, "error": None}
+
+
+def _skills():
+    """The queues and skills Claude Code can run here: name and what it does, from their own files."""
+    home = os.path.expanduser("~")
+    found = {}
+    paths = [(None, x) for x in glob.glob(os.path.join(home, ".claude", "skills", "*", "SKILL.md"))]
+    paths += [(x.split(os.sep)[-5], x) for x in glob.glob(os.path.join(home, "Development", "*", ".claude", "skills", "*", "SKILL.md"))]
+    paths += [(x.split(os.sep)[-4], x) for x in glob.glob(os.path.join(home, "Development", "*", ".claude", "commands", "*.md"))]
+    for project, path in paths:
+        name = os.path.basename(os.path.dirname(path)) if path.endswith("SKILL.md") else os.path.basename(path)[:-3]
+        desc = ""
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f.read(4000).splitlines():
+                    if line.startswith("description:"):
+                        desc = line.split(":", 1)[1].strip().strip('"\'')
+                        break
+        except OSError:
+            continue
+        label = f"/{name}" + (f" (in {project})" if project and not name.startswith("process-") else "")
+        found.setdefault(name, f"{label}: {desc[:150]}")
+    return sorted(found.values())[:30]
+
+
+def _tip_prompt(p, ws, limit, now):
+    week = [w for w in ws if w["end"] > now - timedelta(days=7)]
+    projects = defaultdict(float)
+    for w in week:
+        for name, c in w["projects"].items():
+            projects[name] += c
+    top = ", ".join(f"{n} (${c:,.0f})" for n, c in sorted(projects.items(), key=lambda kv: -kv[1])[:8])
+    unused = limit - p["projected"]
+    skills = "\n".join(f"- {s}" for s in _skills()) or "- (none found)"
+    return (f"My Claude Code plan's 5-hour usage window resets in {round(p['left_min'])} minutes, at "
+            f"{_clock(datetime.fromisoformat(p['reset']))} New York time. A full window is worth about ${limit:,.0f} "
+            f"at API prices; I've used ${p['used']:,.0f}, I'm going at ${p['rate_now']:,.0f}/h right now across "
+            f"{p['sessions']} session(s), and at this pace about ${unused:,.0f} goes unused. Whatever isn't used is lost.\n\n"
+            f"What I've worked on this week, by usage: {top or 'nothing yet'}.\n\n"
+            f"Queues and skills I can start in Claude Code:\n{skills}\n\n"
+            "Give me 3 concrete things to start right now that would put that leftover usage to work, best first. "
+            "Each one line, starting with a verb, naming the project or the /command. Favor work that runs on its own "
+            "for a while (queues, test suites, reviews, refactors) and things that can run side by side.")
+
+
+TIP_SYSTEM = ("You help someone get full value from a Claude Code subscription whose usage resets every 5 hours. Answer "
+              "with exactly 3 lines, no preamble, no numbering, no markdown. Be specific to the projects and commands "
+              "given; never invent a command that isn't listed. Plain American English.")
+
+
+def _ask_haiku(key, prompt):
+    result = {"text": None, "pending": False, "error": None, "at": datetime.now(timezone.utc).isoformat(), "cost": None}
+    try:
+        import anthropic
+        client = anthropic.Anthropic(timeout=40.0, max_retries=1)
+        msg = client.messages.create(model=TIP_MODEL, max_tokens=400, system=TIP_SYSTEM,
+                                     messages=[{"role": "user", "content": prompt}])
+        text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip()
+        lines = [ln.strip().lstrip("-•*0123456789.) ").strip() for ln in text.splitlines() if ln.strip()]
+        result["text"] = "\n".join(lines[:3]) or None
+        result["cost"] = ai_usage.cost_of(TIP_MODEL, msg.usage.input_tokens, msg.usage.output_tokens, 0, 0, 0)
+        if not result["text"]:
+            result["error"] = "Haiku had nothing to add."
+    except Exception as exc:                               # a failed tip is a missing hint, never a broken page
+        result["error"] = f"Haiku didn't answer: {type(exc).__name__}"
+    with _tips_lock:
+        _tips[key] = result
+
+
+def watch_loop(interval=300):
+    """Keeps the transcripts read and asks for a tip when one comes due, whether or not a page is open."""
+    import time
+    while True:
+        try:
+            now = datetime.now(timezone.utc)
+            refresh()
+            ws = windows()
+            limit = limit_estimate(ws)["limit"]
+            tip_for(pace(now, ws, limit), ws, limit, now)
+        except Exception:
+            logging.getLogger(__name__).exception("claude_usage: watch pass failed")
+        time.sleep(interval)
 
 
 if __name__ == "__main__":

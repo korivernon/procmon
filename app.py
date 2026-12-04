@@ -140,6 +140,45 @@ def _machine_context():
                         "root": machine.root(), "db": machine.db_target()}}
 
 
+_ERROR_TITLES = {400: "That didn't go through", 403: "Not allowed", 404: "Not found", 409: "Not started",
+                 500: "Something went wrong"}
+
+
+def _error_page(code: int, message: str):
+    back = request.referrer if request.referrer and request.referrer.startswith(request.host_url) else None
+    return render_template("error.html", code=code, title=_ERROR_TITLES.get(code, "That didn't work"),
+                           message=message, back=back), code
+
+
+@app.after_request
+def _friendly_errors(response):
+    """Routes answer a refused action with a bare sentence ("stop it before deleting"); in a browser that's a blank
+    white page. Wrap those in the app's own page with a way back. JSON and API answers are left alone."""
+    if (response.status_code < 400 or response.direct_passthrough or response.mimetype != "text/html"
+            or request.path.startswith("/api/")):
+        return response
+    text_body = response.get_data(as_text=True).strip()
+    if not text_body or text_body.startswith("<"):
+        return response
+    page, code = _error_page(response.status_code, text_body)
+    response.set_data(page)
+    return response
+
+
+@app.errorhandler(404)
+def _not_found(_err):
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "not found"}), 404
+    return _error_page(404, "There's no page at this address.")
+
+
+@app.errorhandler(500)
+def _server_error(_err):
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "server error"}), 500
+    return _error_page(500, "procmon hit an error doing that. It's in the log (~/Library/Logs/procmon.log).")
+
+
 def _process_page_link(project_id: str) -> str:
     # Built by hand, NOT via url_for -- confirmed a real, severe failure:
     # url_for outside an active request raises RuntimeError unless
@@ -292,8 +331,8 @@ def login():
             session["authenticated"] = True
             session.permanent = True
             return redirect(url_for("dashboard"))
-        return render_template("login.html", error="Incorrect password.")
-    return render_template("login.html", error=None)
+        return render_template("login.html", error="Incorrect password.", bare=True)
+    return render_template("login.html", error=None, bare=True)
 
 
 @app.route("/logout", methods=["POST"])
@@ -316,6 +355,12 @@ def _process_status(p: Process) -> str:
     if desired == "running" and not _here(p)[0] and not pm.is_actually_running(p.pid, p.process_start_time):
         desired = "stopped"         # it's meant to be down here (standby, or the wrong kind of machine): not a crash
     return pm.compute_process_status(p.run_mode, desired, p.pid, p.process_start_time, p.last_exit_code)
+
+
+def _is_alive(p: Process) -> bool:
+    """Whether its process really exists right now. Not the same as green: a scheduled job between runs is green when
+    its last run exited 0, and refusing to delete that one (as the green check did) left it undeletable."""
+    return pm.is_actually_running(p.pid, p.process_start_time)
 
 
 def _usage_24h(session_db, process_ids: list[str]) -> dict:
@@ -418,7 +463,7 @@ def delete_project(project_id):
         if project is None:
             return "No such project", 404
         for p in project.processes:
-            if _process_status(p) == "green":
+            if _is_alive(p):
                 return (f"Process {p.name!r} in this project is still running -- stop it before "
                         f"deleting the project, so it doesn't become an orphaned, unmanaged process."), 400
             _unregister_scheduled_job(p.id)
@@ -716,7 +761,7 @@ def delete_process_route(process_id):
         process = _get_by_id(db, Process, process_id)
         if process is None:
             return "No such process", 404
-        if _process_status(process) == "green":
+        if _is_alive(process):
             return "This process is still running -- stop it before deleting.", 400
         project_id = process.project_id
         _unregister_scheduled_job(process.id)
@@ -767,6 +812,50 @@ def claude_dashboard():
 @login_required
 def api_claude_usage():
     return jsonify(claude_usage.report())
+
+
+@app.route("/api/claude/pace")
+@login_required
+def api_claude_pace():
+    """The header pill on every page and the card on /ai: this window's share of the limit."""
+    return jsonify(claude_usage.summary())
+
+
+# The daily recap email (ai_recap.build), viewable any time on /ai#recap. A build reads every transcript (~1 minute),
+# so the page gets the last one at once and a fresh one is built in the background when it's over RECAP_FRESH old.
+RECAP_FRESH = timedelta(minutes=15)
+_recap = {"built_at": None, "subject": None, "html": None, "error": None, "building": False}
+_recap_lock = threading.Lock()
+
+
+def _build_recap():
+    try:
+        subject, _body, html = ai_recap.build()
+        update = {"built_at": datetime.now(timezone.utc).isoformat(), "subject": subject, "html": html, "error": None}
+    except Exception as exc:
+        logger.exception("AI recap view: build failed")
+        update = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    with _recap_lock:
+        _recap.update(update, building=False)
+
+
+def _recap_start(force=False):
+    with _recap_lock:
+        if _recap["building"]:
+            return
+        built = _recap["built_at"]
+        if not force and built and datetime.now(timezone.utc) - datetime.fromisoformat(built) < RECAP_FRESH:
+            return
+        _recap["building"] = True
+    threading.Thread(target=_build_recap, daemon=True).start()
+
+
+@app.route("/api/ai/recap", methods=["GET", "POST"])
+@login_required
+def api_ai_recap():
+    _recap_start(force=request.method == "POST")
+    with _recap_lock:
+        return jsonify(dict(_recap))
 
 
 @app.route("/api/ai/lever", methods=["POST"])
@@ -1267,7 +1356,7 @@ def create_app():
     scheduler.start()
     threading.Thread(target=_reconcile_loop, daemon=True).start()
     threading.Thread(target=usage_tracker.sample_loop, daemon=True).start()
-    threading.Thread(target=claude_usage.refresh, daemon=True).start()     # the first full read takes ~15s
+    threading.Thread(target=claude_usage.watch_loop, daemon=True).start()  # reads transcripts (~15s cold), asks for tips
     return app
 
 

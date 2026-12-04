@@ -1,338 +1,217 @@
 {% extends "base.html" %}
-{% block title %}Usage -- procmon{% endblock %}
-{% block body %}
-<div class="topbar">
-  <h1>Usage</h1>
-  <a href="{{ url_for('dashboard') }}" class="btn">&larr; All projects</a>
-</div>
-
-<div class="muted" style="margin-bottom:12px;">
-  Data generated per process -- log file growth for every process, plus Postgres table growth for any
-  process tagged with its own tables (edit a process to add tags). Sorted by the last 24 hours.
-</div>
-
-<div class="actions" style="margin-bottom:10px; justify-content:space-between;">
-  <div class="actions">
-    <button type="button" class="window-btn" data-window="24h">24h</button>
-    <button type="button" class="window-btn" data-window="7d">7d</button>
-    <button type="button" class="window-btn" data-window="30d">30d</button>
-  </div>
-  <div class="actions">
-    <button type="button" class="group-btn" data-group="process">By process</button>
-    <button type="button" class="group-btn" data-group="project">By project</button>
-  </div>
-</div>
-
-<div id="total" class="card" style="margin-bottom:14px;"><div class="muted">Loading&hellip;</div></div>
-
-<div id="rows"><div class="muted">Loading&hellip;</div></div>
-
+{% block title %}Usage · procmon{% endblock %}
+{% block head %}
 <style>
-  .usage-row { cursor: pointer; }
-  .usage-row:hover { border-color: #3a4152; }
-  .usage-cols { display:flex; justify-content: space-between; align-items:center; gap:10px; }
-  .usage-name { font-weight: 600; }
-  .usage-bytes { text-align:right; font-variant-numeric: tabular-nums; white-space:nowrap; }
-  .usage-bytes .muted { font-size: 0.75em; }
-  .window-btn { }
-  .window-btn.active { background: #2f6fed; border-color: #2f6fed; }
-  .group-btn { }
-  .group-btn.active { background: #2f6fed; border-color: #2f6fed; }
-  .project-processes { margin-top:8px; padding-top:8px; border-top:1px solid var(--border); display:none; }
-  .project-process-row { display:flex; justify-content:space-between; gap:10px; padding:4px 0; font-size:0.9em; }
-  .chart-wrap { margin-top: 10px; display:none; }
-  .chart-legend { display:flex; gap:14px; margin-top:6px; font-size:0.8em; }
-  .legend-swatch { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:middle; }
-  .clear-log-btn { flex-shrink:0; font-size:0.85em; padding:6px 10px; }
+  .u-row { cursor: pointer; transition: border-color .15s; }
+  .u-row:hover { border-color: var(--border-2); }
+  .u-cols { display: flex; align-items: center; gap: 12px; }
+  .u-name { font-weight: 650; overflow-wrap: anywhere; }
+  .u-bytes { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .u-bytes b { font-size: 0.98rem; }
+  .share { height: 4px; border-radius: 4px; background: var(--track); margin-top: 6px; overflow: hidden; max-width: 320px; }
+  .share i { display: block; height: 100%; background: var(--accent); }
+  .share i.db { background: var(--green); }
+  .sub { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+  .sub-row { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; font-size: 0.87rem; }
+  .chart { margin-top: 12px; }
+  .chart svg { width: 100%; height: auto; display: block; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .legend { display: flex; gap: 14px; margin-top: 6px; font-size: 0.78rem; color: var(--muted); flex-wrap: wrap; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+  @media (max-width: 560px) { .u-cols { flex-wrap: wrap; } .u-cols .u-bytes { text-align: left; } }
 </style>
+{% endblock %}
+{% block body %}
+<div class="page-head">
+  <div>
+    <h1>Usage</h1>
+    <p>Data each process generates: log growth for every one, and Postgres table growth for processes tagged with
+      their tables (edit a process to tag them). Tap a row for its history.</p>
+  </div>
+  <div class="actions">
+    <div class="seg" id="windows">
+      <button type="button" data-window="24h" class="on">24h</button>
+      <button type="button" data-window="7d">7d</button>
+      <button type="button" data-window="30d">30d</button>
+    </div>
+    <div class="seg" id="groups">
+      <button type="button" data-group="process" class="on">By process</button>
+      <button type="button" data-group="project">By project</button>
+    </div>
+  </div>
+</div>
 
+<div class="stats" id="total"><div class="stat"><div class="v">–</div><div class="k">loading</div></div></div>
+<div class="section stack" id="rows"></div>
+{% endblock %}
+
+{% block scripts %}
 <script>
 const WINDOWS = ["24h", "7d", "30d"];
-let currentWindow = "24h";
-let currentGroup = "process";
-let summaryCache = null;
-const openCharts = new Set();
-const openProjects = new Set();
+let win = "24h", group = "process", rows = null;
+const openCharts = new Set(), openProjects = new Set();
+const esc = pm.esc;
 
-function formatBytes(n) {
+function bytes(n) {
   if (n === null || n === undefined) return "—";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let v = n, i = 0;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return i === 0 ? `${Math.round(v)}B` : `${v.toFixed(1)}${units[i]}`;
+  const u = ["B", "KB", "MB", "GB", "TB"]; let v = n, i = 0;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return i === 0 ? `${Math.round(v)} B` : `${v.toFixed(1)} ${u[i]}`;
 }
+const size = w => w.log_bytes + (w.db_bytes || 0);
 
-function setWindow(w) {
-  currentWindow = w;
-  document.querySelectorAll(".window-btn").forEach(b => b.classList.toggle("active", b.dataset.window === w));
-  render();
-}
-
-function setGroup(g) {
-  currentGroup = g;
-  document.querySelectorAll(".group-btn").forEach(b => b.classList.toggle("active", b.dataset.group === g));
-  render();
+function byProject(list) {
+  const m = new Map();
+  for (const r of list) {
+    if (!m.has(r.project_name)) m.set(r.project_name, {project_name: r.project_name, processes: [],
+      windows: Object.fromEntries(WINDOWS.map(w => [w, {log_bytes: 0, db_bytes: null}]))});
+    const p = m.get(r.project_name);
+    p.processes.push(r);
+    for (const w of WINDOWS) {
+      p.windows[w].log_bytes += r.windows[w].log_bytes;
+      if (r.db_tagged) p.windows[w].db_bytes = (p.windows[w].db_bytes || 0) + (r.windows[w].db_bytes || 0);
+    }
+  }
+  return [...m.values()];
 }
 
 function render() {
-  renderTotal();
-  if (currentGroup === "project") renderProjectRows();
-  else renderRows();
+  if (!rows) return;
+  let logs = 0, db = 0, tagged = false;
+  for (const r of rows) { logs += r.windows[win].log_bytes; if (r.db_tagged) { tagged = true; db += r.windows[win].db_bytes || 0; } }
+  const biggest = [...rows].sort((a, b) => size(b.windows[win]) - size(a.windows[win]))[0];
+  document.getElementById("total").innerHTML = `
+    <div class="stat"><div class="v">${bytes(logs)}</div><div class="k">logs, last ${win}</div></div>
+    <div class="stat"><div class="v">${tagged ? bytes(db) : "—"}</div><div class="k">${tagged ? "database growth" : "no processes tagged with tables"}</div></div>
+    <div class="stat"><div class="v">${rows.length}</div><div class="k">processes sampled</div></div>
+    <div class="stat"><div class="v" style="font-size:1.05rem">${biggest ? esc(biggest.process_name) : "—"}</div><div class="k">writes the most</div></div>`;
+  const el = document.getElementById("rows");
+  if (!rows.length) { el.innerHTML = `<div class="empty">No samples yet. The tracker samples every 5 minutes.</div>`; return; }
+  group === "project" ? renderProjects(el) : renderProcesses(el);
 }
 
-// Grand total across EVERY process, regardless of the current grouping view --
-// db_bytes only counts db-tagged processes (untagged ones have no db signal at
-// all, not a zero, matching the per-row/per-project convention elsewhere).
-function renderTotal() {
-  const el = document.getElementById("total");
-  if (!summaryCache) return;
-  if (summaryCache.length === 0) { el.innerHTML = ""; return; }
-  let logTotal = 0, dbTotal = 0, anyTagged = false;
-  for (const row of summaryCache) {
-    logTotal += row.windows[currentWindow].log_bytes;
-    if (row.db_tagged) { anyTagged = true; dbTotal += row.windows[currentWindow].db_bytes || 0; }
-  }
-  el.innerHTML = `
-    <div class="usage-cols">
-      <div class="usage-name">Total across all projects</div>
-      <div class="usage-bytes">
-        <div>${formatBytes(logTotal)} logs${anyTagged ? ' &middot; ' + formatBytes(dbTotal) + ' db' : ''}</div>
-        <div class="muted">${anyTagged ? '' : 'no db-tagged processes'}</div>
+function renderProcesses(el) {
+  const list = [...rows].sort((a, b) => size(b.windows[win]) - size(a.windows[win]));
+  const max = Math.max(1, ...list.map(r => size(r.windows[win])));
+  el.innerHTML = list.map(r => {
+    const w = r.windows[win];
+    return `<div class="card u-row" data-process="${esc(r.process_id)}">
+      <div class="u-cols">
+        <div class="grow"><div class="u-name">${esc(r.process_name)}</div><div class="tiny muted">${esc(r.project_name)}</div>
+          <div class="share"><i style="width:${w.log_bytes / max * 100}%"></i></div></div>
+        <div class="u-bytes"><b>${bytes(w.log_bytes)}</b> <span class="muted small">logs</span>
+          <div class="tiny muted">${r.db_tagged ? bytes(w.db_bytes) + " db" : "db not tagged"}</div></div>
+        <button type="button" class="ghost sm clear" style="color:var(--red)" data-id="${esc(r.process_id)}" data-name="${esc(r.process_name)}">Clear log</button>
       </div>
-    </div>
-  `;
+      <div class="chart" id="chart-${esc(r.process_id)}" ${openCharts.has(r.process_id) ? "" : "hidden"}></div>
+    </div>`;
+  }).join("");
+  openCharts.forEach(id => loadChart(id));
 }
 
-// One row per project -- sums every one of its processes' bytes for the
-// current window. db_bytes stays null unless AT LEAST ONE process in the
-// project is tagged (matches the per-process "db not tagged" convention:
-// an untagged project isn't "0 db bytes", it's "unmeasured").
-function aggregateByProject(rows) {
-  const byProject = new Map();
-  for (const row of rows) {
-    if (!byProject.has(row.project_name)) {
-      byProject.set(row.project_name, {
-        project_name: row.project_name, processes: [],
-        windows: Object.fromEntries(WINDOWS.map(w => [w, { log_bytes: 0, db_bytes: null }])),
-      });
-    }
-    const proj = byProject.get(row.project_name);
-    proj.processes.push(row);
-    for (const w of WINDOWS) {
-      proj.windows[w].log_bytes += row.windows[w].log_bytes;
-      if (row.db_tagged) {
-        proj.windows[w].db_bytes = (proj.windows[w].db_bytes || 0) + (row.windows[w].db_bytes || 0);
-      }
-    }
-  }
-  return [...byProject.values()];
-}
-
-async function loadSummary() {
-  const res = await fetch("{{ url_for('api_usage_summary') }}");
-  summaryCache = await res.json();
-  render();
-}
-
-function renderRows() {
-  const container = document.getElementById("rows");
-  if (!summaryCache) return;
-  if (summaryCache.length === 0) {
-    container.innerHTML = '<div class="muted">No usage samples yet -- the tracker samples every 5 minutes, check back shortly.</div>';
-    return;
-  }
-  const sorted = [...summaryCache].sort((a, b) => {
-    const ta = a.windows[currentWindow].log_bytes + (a.windows[currentWindow].db_bytes || 0);
-    const tb = b.windows[currentWindow].log_bytes + (b.windows[currentWindow].db_bytes || 0);
-    return tb - ta;
-  });
-  container.innerHTML = "";
-  for (const row of sorted) {
-    const w = row.windows[currentWindow];
-    const el = document.createElement("div");
-    el.className = "card usage-row";
-    el.innerHTML = `
-      <div class="usage-cols">
-        <div>
-          <div class="usage-name">${row.process_name}</div>
-          <div class="muted">${row.project_name}</div>
-        </div>
-        <div class="usage-bytes">
-          <div>${formatBytes(w.log_bytes)} logs${row.db_tagged ? ' &middot; ' + formatBytes(w.db_bytes) + ' db' : ''}</div>
-          <div class="muted">${row.db_tagged ? '' : 'db not tagged'}</div>
-        </div>
-        <button type="button" class="clear-log-btn danger" data-process-id="${row.process_id}" data-process-name="${row.process_name}">Clear log</button>
+function renderProjects(el) {
+  const list = byProject(rows).sort((a, b) => size(b.windows[win]) - size(a.windows[win]));
+  const max = Math.max(1, ...list.map(p => size(p.windows[win])));
+  el.innerHTML = list.map(p => {
+    const w = p.windows[win], open = openProjects.has(p.project_name);
+    const subs = [...p.processes].sort((a, b) => size(b.windows[win]) - size(a.windows[win])).map(r => {
+      const rw = r.windows[win];
+      return `<div class="sub-row"><span>${esc(r.process_name)}</span><span class="u-bytes small">${bytes(rw.log_bytes)} logs${r.db_tagged ? " · " + bytes(rw.db_bytes) + " db" : ""}</span></div>`;
+    }).join("");
+    return `<div class="card u-row" data-project="${esc(p.project_name)}">
+      <div class="u-cols">
+        <div class="grow"><div class="u-name">${esc(p.project_name)}</div><div class="tiny muted">${p.processes.length} process${p.processes.length === 1 ? "" : "es"}</div>
+          <div class="share"><i style="width:${w.log_bytes / max * 100}%"></i></div></div>
+        <div class="u-bytes"><b>${bytes(w.log_bytes)}</b> <span class="muted small">logs</span>
+          <div class="tiny muted">${w.db_bytes !== null ? bytes(w.db_bytes) + " db" : "no tagged processes"}</div></div>
+        <button type="button" class="ghost sm clear-all" style="color:var(--red)" data-project-name="${esc(p.project_name)}">Clear all logs</button>
       </div>
-      <div class="chart-wrap" id="chart-${row.process_id}"></div>
-    `;
-    el.querySelector(".clear-log-btn").addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      clearLog(row.process_id, row.process_name, ev.target);
-    });
-    el.addEventListener("click", () => toggleChart(row.process_id, row.process_name));
-    container.appendChild(el);
-  }
-}
-
-function renderProjectRows() {
-  const container = document.getElementById("rows");
-  if (!summaryCache) return;
-  if (summaryCache.length === 0) {
-    container.innerHTML = '<div class="muted">No usage samples yet -- the tracker samples every 5 minutes, check back shortly.</div>';
-    return;
-  }
-  const projects = aggregateByProject(summaryCache).sort((a, b) => {
-    const ta = a.windows[currentWindow].log_bytes + (a.windows[currentWindow].db_bytes || 0);
-    const tb = b.windows[currentWindow].log_bytes + (b.windows[currentWindow].db_bytes || 0);
-    return tb - ta;
-  });
-  container.innerHTML = "";
-  for (const proj of projects) {
-    const w = proj.windows[currentWindow];
-    const anyTagged = w.db_bytes !== null;
-    const el = document.createElement("div");
-    el.className = "card usage-row";
-    el.innerHTML = `
-      <div class="usage-cols">
-        <div>
-          <div class="usage-name">${proj.project_name}</div>
-          <div class="muted">${proj.processes.length} process${proj.processes.length === 1 ? '' : 'es'}</div>
-        </div>
-        <div class="usage-bytes">
-          <div>${formatBytes(w.log_bytes)} logs${anyTagged ? ' &middot; ' + formatBytes(w.db_bytes) + ' db' : ''}</div>
-          <div class="muted">${anyTagged ? '' : 'no db-tagged processes'}</div>
-        </div>
-        <button type="button" class="clear-log-btn danger">Clear all logs</button>
-      </div>
-      <div class="project-processes" id="proj-processes-${proj.project_name}"></div>
-    `;
-    el.querySelector(".clear-log-btn").addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      clearAllLogsInProject(proj, ev.target);
-    });
-    el.addEventListener("click", (ev) => {
-      if (ev.target.closest(".project-processes") || ev.target.closest(".clear-log-btn")) return; // don't collapse on those clicks
-      toggleProjectBreakdown(proj);
-    });
-    container.appendChild(el);
-  }
-}
-
-function toggleProjectBreakdown(proj) {
-  const wrap = document.getElementById(`proj-processes-${proj.project_name}`);
-  if (!wrap) return;
-  if (openProjects.has(proj.project_name)) {
-    wrap.style.display = "none";
-    openProjects.delete(proj.project_name);
-    return;
-  }
-  openProjects.add(proj.project_name);
-  wrap.style.display = "block";
-  const sortedProcs = [...proj.processes].sort((a, b) => {
-    const ta = a.windows[currentWindow].log_bytes + (a.windows[currentWindow].db_bytes || 0);
-    const tb = b.windows[currentWindow].log_bytes + (b.windows[currentWindow].db_bytes || 0);
-    return tb - ta;
-  });
-  wrap.innerHTML = sortedProcs.map(p => {
-    const w = p.windows[currentWindow];
-    return `<div class="project-process-row">
-      <span>${p.process_name}</span>
-      <span class="usage-bytes">${formatBytes(w.log_bytes)} logs${p.db_tagged ? ' &middot; ' + formatBytes(w.db_bytes) + ' db' : ''}</span>
+      ${open ? `<div class="sub">${subs}</div>` : ""}
     </div>`;
   }).join("");
 }
 
-async function clearLog(processId, processName, buttonEl) {
-  if (!confirm(`Clear ${processName}'s log? This permanently deletes its captured output (and any rotated backup) -- can't be undone.`)) return;
-  const originalText = buttonEl.textContent;
-  buttonEl.disabled = true;
-  buttonEl.textContent = "Clearing…";
-  try {
-    const res = await fetch(`/processes/${processId}/clear-log`, { method: "POST" });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "clear failed");
-    await loadSummary(); // re-fetch so the freed space shows up immediately, not just next sample
-  } catch (e) {
-    alert(`Could not clear log: ${e.message}`);
-    buttonEl.disabled = false;
-    buttonEl.textContent = originalText;
+document.getElementById("rows").addEventListener("click", async ev => {
+  const clear = ev.target.closest(".clear");
+  if (clear) { ev.stopPropagation(); return clearLogs([{process_id: clear.dataset.id}], `${clear.dataset.name}'s log`, clear); }
+  const all = ev.target.closest(".clear-all");
+  if (all) {
+    ev.stopPropagation();
+    const p = byProject(rows).find(x => x.project_name === all.dataset.projectName);
+    return clearLogs(p.processes, `the logs of all ${p.processes.length} process(es) in ${p.project_name}`, all);
   }
-}
-
-async function clearAllLogsInProject(proj, buttonEl) {
-  if (!confirm(`Clear logs for all ${proj.processes.length} process(es) in ${proj.project_name}? This permanently deletes their captured output -- can't be undone.`)) return;
-  const originalText = buttonEl.textContent;
-  buttonEl.disabled = true;
-  buttonEl.textContent = "Clearing…";
-  try {
-    await Promise.all(proj.processes.map(p => fetch(`/processes/${p.process_id}/clear-log`, { method: "POST" })));
-    await loadSummary();
-  } catch (e) {
-    alert(`Could not clear logs: ${e.message}`);
-  } finally {
-    buttonEl.disabled = false;
-    buttonEl.textContent = originalText;
-  }
-}
-
-async function toggleChart(processId, processName) {
-  const wrap = document.getElementById(`chart-${processId}`);
-  if (!wrap) return;
-  if (openCharts.has(processId)) {
-    wrap.style.display = "none";
-    openCharts.delete(processId);
+  if (ev.target.closest(".chart, .sub")) return;
+  const proc = ev.target.closest("[data-process]");
+  if (proc) {
+    const id = proc.dataset.process, el = document.getElementById("chart-" + id);
+    if (openCharts.has(id)) { openCharts.delete(id); el.hidden = true; } else { openCharts.add(id); el.hidden = false; loadChart(id); }
     return;
   }
-  openCharts.add(processId);
-  wrap.style.display = "block";
-  wrap.innerHTML = '<div class="muted">Loading chart&hellip;</div>';
+  const proj = ev.target.closest("[data-project]");
+  if (proj) { const n = proj.dataset.project; openProjects.has(n) ? openProjects.delete(n) : openProjects.add(n); render(); }
+});
 
-  const hours = currentWindow === "24h" ? 24 : currentWindow === "7d" ? 24 * 7 : 24 * 30;
+async function clearLogs(list, what, btn) {
+  if (!confirm(`Clear ${what}? This permanently deletes the captured output (and any rotated backup). It can't be undone.`)) return;
+  btn.classList.add("busy");
   try {
-    const res = await fetch(`/processes/${processId}/usage-series?hours=${hours}`);
-    const data = await res.json();
-    wrap.innerHTML = renderChart(data.samples, data.db_tagged);
-  } catch (e) {
-    wrap.innerHTML = '<div class="muted">Could not load chart.</div>';
-  }
+    const results = await Promise.all(list.map(p => fetch(`/processes/${p.process_id}/clear-log`, {method: "POST"})));
+    const bad = results.filter(r => !r.ok);
+    if (bad.length) { const d = await bad[0].json().catch(() => ({})); throw new Error(d.error || `HTTP ${bad[0].status}`); }
+    pm.toast("Cleared");
+    await load();
+  } catch (e) { pm.toast(`Couldn't clear: ${e.message}`, true); }
+  btn.classList.remove("busy");
 }
 
-function renderChart(samples, dbTagged) {
-  if (!samples || samples.length === 0) {
-    return '<div class="muted">No samples in this window yet.</div>';
-  }
-  const width = 640, height = 140, padding = 6;
-  const logVals = samples.map(s => s.log_bytes_delta);
-  const dbVals = samples.map(s => s.db_bytes_delta);
-  const maxVal = Math.max(1, ...logVals, ...(dbTagged ? dbVals : []));
+const chartCache = {};          // the last chart per process and window, so a 30s refresh doesn't flash "Loading"
+async function loadChart(id) {
+  const el = document.getElementById("chart-" + id);
+  if (!el) return;
+  const key = id + win;
+  el.innerHTML = chartCache[key] || `<div class="small muted">Loading…</div>`;
+  const hours = win === "24h" ? 24 : win === "7d" ? 168 : 720;
+  try {
+    const res = await fetch(`/processes/${id}/usage-series?hours=${hours}`);
+    const d = await res.json();
+    chartCache[key] = chart(d.samples, d.db_tagged);
+    const now = document.getElementById("chart-" + id);
+    if (now) now.innerHTML = chartCache[key];
+  } catch (e) { el.innerHTML = `<div class="small muted">Couldn't load the chart.</div>`; }
+}
 
-  const toPoints = (vals) => vals.map((v, i) => {
-    const x = padding + (i / Math.max(1, vals.length - 1)) * (width - padding * 2);
-    const y = height - padding - (v / maxVal) * (height - padding * 2);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(" ");
-
-  const logLine = `<polyline fill="none" stroke="#6ea8fe" stroke-width="1.5" points="${toPoints(logVals)}" />`;
-  const dbLine = dbTagged
-    ? `<polyline fill="none" stroke="#34c759" stroke-width="1.5" points="${toPoints(dbVals)}" />`
-    : "";
-
-  return `
-    <svg viewBox="0 0 ${width} ${height}" style="width:100%; height:auto; background:#05060a; border:1px solid var(--border); border-radius:8px;">
-      ${logLine}${dbLine}
+function chart(samples, tagged) {
+  if (!samples || !samples.length) return `<div class="small muted">No samples in this window yet.</div>`;
+  const W = 640, H = 140, P = 8;
+  const logs = samples.map(s => s.log_bytes_delta), dbs = samples.map(s => s.db_bytes_delta);
+  const max = Math.max(1, ...logs, ...(tagged ? dbs : []));
+  const pts = v => v.map((x, i) => `${(P + i / Math.max(1, v.length - 1) * (W - 2 * P)).toFixed(1)},${(H - P - x / max * (H - 2 * P)).toFixed(1)}`).join(" ");
+  const area = v => `${P},${H - P} ${pts(v)} ${W - P},${H - P}`;
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:140px">
+      <polygon fill="var(--accent-soft)" points="${area(logs)}"/>
+      <polyline fill="none" stroke="var(--accent)" stroke-width="1.6" vector-effect="non-scaling-stroke" points="${pts(logs)}"/>
+      ${tagged ? `<polyline fill="none" stroke="var(--green)" stroke-width="1.6" vector-effect="non-scaling-stroke" points="${pts(dbs)}"/>` : ""}
     </svg>
-    <div class="chart-legend">
-      <span><span class="legend-swatch" style="background:#6ea8fe;"></span>log bytes / sample</span>
-      ${dbTagged ? '<span><span class="legend-swatch" style="background:#34c759;"></span>db bytes / sample</span>' : '<span class="muted">db not tagged for this process</span>'}
-    </div>
-  `;
+    <div class="legend"><span><span class="sw" style="background:var(--accent)"></span>log bytes per sample</span>
+      ${tagged ? `<span><span class="sw" style="background:var(--green)"></span>db bytes per sample</span>` : `<span>db not tagged</span>`}
+      <span>peak ${bytes(max)}</span></div>`;
 }
 
-document.querySelectorAll(".window-btn").forEach(b => b.addEventListener("click", () => setWindow(b.dataset.window)));
-document.querySelectorAll(".group-btn").forEach(b => b.addEventListener("click", () => setGroup(b.dataset.group)));
-document.querySelector('.window-btn[data-window="24h"]').classList.add("active");
-document.querySelector('.group-btn[data-group="process"]').classList.add("active");
-loadSummary();
-setInterval(loadSummary, 30000);
+function seg(id, set) {
+  document.querySelectorAll(`#${id} button`).forEach(b => b.addEventListener("click", () => {
+    document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle("on", x === b));
+    set(b); render();
+  }));
+}
+seg("windows", b => { win = b.dataset.window; });
+seg("groups", b => { group = b.dataset.group; });
+
+async function load() {
+  try {
+    const res = await fetch("{{ url_for('api_usage_summary') }}");
+    if (res.ok) { rows = await res.json(); render(); }
+  } catch (e) { /* the next tick tries again */ }
+}
+load();
+setInterval(load, 30000);
 </script>
 {% endblock %}

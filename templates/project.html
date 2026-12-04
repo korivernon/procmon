@@ -1,274 +1,260 @@
 {% extends "base.html" %}
-{% block title %}{{ project.name }} -- procmon{% endblock %}
+{% block title %}{{ project.name }} · procmon{% endblock %}
+{% block head %}
+<style>
+  .p-title { display: flex; align-items: center; gap: 12px; }
+  .p-title .dot { width: 12px; height: 12px; }
+  .pcard .top { display: flex; align-items: flex-start; gap: 12px; }
+  .pcard .top .dot { margin-top: 6px; }
+  .pcard .nm { font-weight: 700; font-size: 1rem; }
+  .pcard .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .pcard .meta:empty { display: none; }
+  .pcard .facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; font-size: 0.8rem; color: var(--muted); }
+  .pcard .facts b { color: var(--text); font-weight: 600; }
+  .pcard .bar-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .pcard .bar-actions .spacer { flex: 1; }
+  .crash { margin-top: 10px; padding: 9px 12px; border-radius: var(--radius-sm); background: var(--red-soft); color: var(--red); font-size: 0.85rem; font-weight: 600; }
+  .logwrap { margin-top: 12px; display: none; }
+  .logwrap.open { display: block; }
+  .logwrap .row { margin-bottom: 6px; }
+  .pgrid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); align-items: start; }
+  .pgrid > .card + .card { margin-top: 0; }
+  .pcard.wide { grid-column: 1 / -1; }
+  .pcard button.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+</style>
+{% endblock %}
 {% block body %}
-<div class="topbar">
-  <div class="row"><span class="dot {{ project.status }}"></span><h1>{{ project.name }}</h1>
-    {% if project.public_url %}<a href="{{ project.public_url }}" target="_blank" rel="noopener" style="margin-left:12px;">{{ project.public_url | replace("https://", "") }} &#8599;</a>{% endif %}
+<a class="crumb" href="{{ url_for('dashboard') }}">← Projects</a>
+<div class="page-head">
+  <div>
+    <div class="p-title"><span class="dot {{ project.status }}" id="project-dot"></span><h1>{{ project.name }}</h1></div>
+    {% if project.public_url %}<p><a href="{{ project.public_url }}" target="_blank" rel="noopener">{{ project.public_url | replace("https://", "") }} ↗</a></p>{% endif %}
   </div>
   <div class="actions">
-    <a href="{{ url_for('usage_dashboard') }}" class="btn">Usage</a>
-    <a href="{{ url_for('dashboard') }}" class="btn">&larr; All projects</a>
+    <button type="button" data-open="settings">Settings</button>
+    <button type="button" class="primary" data-open="new-process">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New process
+    </button>
   </div>
 </div>
 
-<button type="button" class="primary" onclick="toggleNewProcess()" style="margin-bottom:14px;">+ New process</button>
-<div class="card" id="new-process-form" style="display:none; margin-bottom:14px;">
-  <form method="post" action="{{ url_for('create_process', project_id=project.id) }}">
-    <label for="name">Name</label>
-    <input type="text" id="name" name="name" required>
-    <label for="command">Command (full shell command line)</label>
-    <input type="text" id="command" name="command" placeholder="POMTRADER_ENV=dev python3 -m pomtrader.execution.scheduler" required>
-    <label for="working_dir">Working directory (optional)</label>
-    <input type="text" id="working_dir" name="working_dir">
-    <label for="db_tables">Postgres tables this process owns (optional, comma-separated)</label>
-    <input type="text" id="db_tables" name="db_tables" placeholder="pomtrader.executions, pomtrader.positions">
-    <div class="muted" style="margin-bottom:8px;">
-      Powers the usage tracker's DB-growth attribution for this process -- see <a href="{{ url_for('usage_dashboard') }}">Usage</a>.
-      Leave blank if this process doesn't write to Postgres, or you don't want its DB growth tracked.
-    </div>
-
-    <label>Run mode</label>
-    <div class="actions" style="margin-bottom:8px;">
-      <label style="display:flex; align-items:center; gap:6px; font-size:0.95em; color:var(--text);">
-        <input type="radio" name="run_mode" value="perpetual" checked onchange="toggleRunMode()" style="width:auto;">
-        Perpetual (start it, keep it running -- auto-restarts if it crashes)
-      </label>
-    </div>
-    <div class="actions" style="margin-bottom:8px;">
-      <label style="display:flex; align-items:center; gap:6px; font-size:0.95em; color:var(--text);">
-        <input type="radio" name="run_mode" value="scheduled" onchange="toggleRunMode()" style="width:auto;">
-        Scheduled (runs at specific times, or on demand -- never shows red, only green/amber)
-      </label>
-    </div>
-
-      <label><input type="checkbox" name="live_only"  style="width:auto; display:inline;"> Only on the live machine (never started on standby: use for anything that places orders)</label>
-      <label>Runs on</label>
-      <select name="only_platform" style="background:#0d0f13;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px;width:100%;margin-bottom:8px;">
-        <option value="" selected>Any machine</option>
-        <option value="darwin" >Mac only</option>
-        <option value="linux" >Linux only</option>
-        <option value="windows" >Windows only</option>
-      </select>
-    <div id="perpetual-options">
-      <label><input type="checkbox" name="autostart" style="width:auto; display:inline;"> Autostart when procmon boots</label>
-    </div>
-
-    <div id="scheduled-options" style="display:none;">
-      <label for="schedule_cron">Schedule (cron format: minute hour day month weekday)</label>
-      <input type="text" id="schedule_cron" name="schedule_cron" placeholder="0 9 * * *  (9:00 AM every day)">
-      <div class="muted" style="margin-bottom:8px;">
-        Examples: <code>*/15 * * * *</code> every 15 minutes &middot;
-        <code>0 * * * *</code> every hour &middot;
-        <code>0 9 * * 1-5</code> 9 AM on weekdays &middot;
-        can also be run on demand anytime via "Run now", independent of this schedule
-      </div>
-    </div>
-
-    <button class="primary" type="submit" style="margin-top:8px;">Add process</button>
-  </form>
-</div>
+{% macro platform_select(current) %}
+<select name="only_platform">
+  <option value="" {% if not current %}selected{% endif %}>Any machine</option>
+  <option value="darwin" {% if current == 'darwin' %}selected{% endif %}>Mac only</option>
+  <option value="linux" {% if current == 'linux' %}selected{% endif %}>Linux only</option>
+  <option value="windows" {% if current == 'windows' %}selected{% endif %}>Windows only</option>
+</select>
+{% endmacro %}
 
 {% macro process_card(p) %}
-<div class="card">
-  <div class="row">
-    <div class="row">
-      <span class="dot {{ p.status }}" id="dot-{{ p.id }}"></span>
-      <div>
-        <div><strong>{{ p.name }}</strong></div>
-        <div class="command" onclick="this.classList.toggle('expanded')" title="Click to see the full command">{{ p.command }}</div>
-        {% if p.off_here %}<div class="muted" style="color:var(--amber)">Off here: {{ p.off_here }}</div>
-        {% elif p.live_only %}<div class="muted">Live machine only</div>{% endif %}
-        {% if p.run_mode == "scheduled" %}
-          <div class="muted">scheduled: <code>{{ p.schedule_cron }}</code></div>
-        {% endif %}
-        {% if p.last_exit_code is not none %}
-          <div class="muted">last exit code: {{ p.last_exit_code }}</div>
-        {% endif %}
-        {% if p.last_started_at %}
-          <div class="muted">last started: <span class="local-time" data-iso="{{ p.last_started_at }}">{{ p.last_started_at }}</span></div>
-        {% endif %}
-        {% if p.last_stopped_at %}
-          <div class="muted">last stopped: <span class="local-time" data-iso="{{ p.last_stopped_at }}">{{ p.last_stopped_at }}</span></div>
-        {% endif %}
-        {% if p.awaiting_restart_confirmation %}
-          <div style="color:var(--red, #c0392b); font-weight:600; margin-top:2px;">Crashed -- Start below to restart it</div>
-        {% endif %}
-        <div class="muted">last 24h: {{ p.log_bytes_24h }} logs{% if p.db_bytes_24h %} &middot; {{ p.db_bytes_24h }} db{% endif %}</div>
-      </div>
+<div class="card pcard" id="card-{{ p.id }}">
+  <div class="top">
+    <span class="dot {{ p.status }}" id="dot-{{ p.id }}"></span>
+    <div class="grow">
+      <div class="row wrap-row" style="gap:8px"><span class="nm">{{ p.name }}</span><span class="chip" id="chip-{{ p.id }}"></span></div>
+      <div class="mono-line" title="Tap to see the whole command">{{ p.command }}</div>
     </div>
   </div>
-  <div class="actions" style="margin-top:10px;">
+  <div class="meta">{% if p.run_mode == "scheduled" %}<span class="chip accent" title="cron schedule">⏱ {{ p.schedule_cron }}</span>{% endif %}{% if p.run_mode == "perpetual" and p.autostart %}<span class="chip">Autostart</span>{% endif %}{% if p.live_only %}<span class="chip">Live machine only</span>{% endif %}{% if p.only_platform %}<span class="chip">{{ {"darwin": "Mac", "linux": "Linux", "windows": "Windows"}.get(p.only_platform, p.only_platform) }} only</span>{% endif %}{% if p.off_here %}<span class="chip amber">Off here: {{ p.off_here }}</span>{% endif %}</div>
+  <div class="facts">
+    {% if p.last_started_at %}<span>Started <b class="local-time" data-iso="{{ p.last_started_at }}">{{ p.last_started_at }}</b></span>{% endif %}
+    {% if p.last_stopped_at and (not p.last_started_at or p.last_stopped_at > p.last_started_at) %}<span>Stopped <b class="local-time" data-iso="{{ p.last_stopped_at }}">{{ p.last_stopped_at }}</b></span>{% endif %}
+    {% if p.last_exit_code is not none %}<span>Last exit <b>{{ p.last_exit_code }}</b></span>{% endif %}
+    <span>24h <b>{{ p.log_bytes_24h }}</b> logs{% if p.db_bytes_24h %} · <b>{{ p.db_bytes_24h }}</b> db{% endif %}</span>
+  </div>
+  {% if p.awaiting_restart_confirmation %}<div class="crash" id="crash-{{ p.id }}">Crashed. Start it again below.</div>{% endif %}
+
+  <div class="bar-actions">
     {% if p.run_mode == "perpetual" %}
-    <form class="inline start-btn" id="start-btn-{{ p.id }}" method="post" action="{{ url_for('start_process_route', process_id=p.id) }}"
-          style="{{ 'display:none;' if p.status == 'green' else '' }}">
-      <button type="submit">Start</button>
+    <form class="inline" method="post" action="{{ url_for('start_process_route', process_id=p.id) }}">
+      <button type="submit" class="primary sm" id="start-{{ p.id }}" {% if p.status == 'green' %}hidden{% endif %}>Start</button>
     </form>
-    <span class="running-btns" id="running-btns-{{ p.id }}" style="display:{{ 'contents' if p.status == 'green' else 'none' }};">
-      <form class="inline" method="post" action="{{ url_for('stop_process_route', process_id=p.id) }}">
-        <button type="submit">Stop</button>
-      </form>
-      <form class="inline" method="post" action="{{ url_for('restart_process_route', process_id=p.id) }}">
-        <button type="submit">Restart</button>
-      </form>
-    </span>
+    <form class="inline" method="post" action="{{ url_for('restart_process_route', process_id=p.id) }}">
+      <button type="submit" class="sm running-{{ p.id }}" {% if p.status != 'green' %}hidden{% endif %}>Restart</button>
+    </form>
+    <form class="inline" method="post" action="{{ url_for('stop_process_route', process_id=p.id) }}" data-confirm="Stop {{ p.name }}?">
+      <button type="submit" class="sm running-{{ p.id }}" {% if p.status != 'green' %}hidden{% endif %}>Stop</button>
+    </form>
     {% else %}
     <form class="inline" method="post" action="{{ url_for('trigger_scheduled_process_route', process_id=p.id) }}">
-      <button type="submit">Run now</button>
+      <button type="submit" class="primary sm">Run now</button>
     </form>
     <form class="inline" method="post" action="{{ url_for('stop_scheduled_process_route', process_id=p.id) }}">
-      <button type="submit">Stop</button>
+      <button type="submit" class="sm">Stop run</button>
     </form>
     {% endif %}
-    <button type="button" onclick="toggleEdit('{{ p.id }}')">Edit</button>
-    <button type="button" onclick="toggleLog('{{ p.id }}')">Logs</button>
+    <button type="button" class="sm" onclick="toggleLog('{{ p.id }}')" id="logbtn-{{ p.id }}">Logs</button>
+    <span class="spacer"></span>
+    <button type="button" class="ghost sm" data-open="edit-{{ p.id }}">Edit</button>
     <form class="inline" method="post" action="{{ url_for('delete_process_route', process_id=p.id) }}"
-          onsubmit="return confirm('Delete {{ p.name }}? This does not stop it first if running.');">
-      <button type="submit" class="danger">Delete</button>
+          data-confirm="Delete {{ p.name }}? A running process has to be stopped first.">
+      <button type="submit" class="ghost sm" style="color:var(--red)">Delete</button>
     </form>
   </div>
 
-  <div class="card" id="edit-{{ p.id }}" style="display:none; margin-top:10px;">
-    <form method="post" action="{{ url_for('edit_process_route', process_id=p.id) }}">
-      <label>Name</label>
-      <input type="text" name="name" value="{{ p.name }}" required>
-      <label>Command <span class="muted">({root} = {{ machine.root }}, {python} = this machine's Python)</span></label>
-      <input type="text" name="command" value="{{ p.command }}" required>
-      <label>Working directory</label>
-      <input type="text" name="working_dir" value="{{ p.working_dir or '' }}">
-      <label>Postgres tables this process owns (comma-separated)</label>
-      <input type="text" name="db_tables" value="{{ p.db_tables }}" placeholder="pomtrader.executions, pomtrader.positions">
-      <label><input type="checkbox" name="live_only" {% if p.live_only %}checked{% endif %} style="width:auto; display:inline;"> Only on the live machine (never started on standby: use for anything that places orders)</label>
-      <label>Runs on</label>
-      <select name="only_platform" style="background:#0d0f13;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px;width:100%;margin-bottom:8px;">
-        <option value="" {% if not p.only_platform %}selected{% endif %}>Any machine</option>
-        <option value="darwin" {% if p.only_platform == 'darwin' %}selected{% endif %}>Mac only</option>
-        <option value="linux" {% if p.only_platform == 'linux' %}selected{% endif %}>Linux only</option>
-        <option value="windows" {% if p.only_platform == 'windows' %}selected{% endif %}>Windows only</option>
-      </select>
-      {% if p.run_mode == "perpetual" %}
-      <label><input type="checkbox" name="autostart" {% if p.autostart %}checked{% endif %} style="width:auto; display:inline;"> Autostart when procmon boots</label>
-      <div class="muted" style="margin-top:4px; margin-bottom:8px;">Command changes take effect on the next start/restart, not immediately.</div>
-      {% else %}
-      <label>Schedule (cron)</label>
-      <input type="text" name="schedule_cron" value="{{ p.schedule_cron or '' }}" required>
-      <div class="muted" style="margin-top:4px; margin-bottom:8px;">Saving re-registers the schedule immediately.</div>
-      {% endif %}
-      <button class="primary" type="submit">Save changes</button>
-    </form>
+  <div class="logwrap" id="logwrap-{{ p.id }}">
+    <div class="row between"><span class="tiny muted">Last 200 lines · updates every 3s</span>
+      <button type="button" class="ghost sm" onclick="copyLog('{{ p.id }}')">Copy</button></div>
+    <pre class="log" id="log-{{ p.id }}">Loading…</pre>
   </div>
-
-  <pre class="log" id="log-{{ p.id }}" style="display:none; margin-top:10px;"></pre>
 </div>
+
+<dialog id="edit-{{ p.id }}">
+  <form method="post" action="{{ url_for('edit_process_route', process_id=p.id) }}">
+    <div class="dlg-h"><h2>Edit {{ p.name }}</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <div class="dlg-b">
+      <div class="field"><label>Name</label><input type="text" name="name" value="{{ p.name }}" required></div>
+      <div class="field"><label>Command</label><input type="text" name="command" value="{{ p.command }}" required class="mono">
+        <div class="hint">{root} = {{ machine.root }}, {python} = this machine's Python.{% if p.run_mode == "perpetual" %} Takes effect on the next start or restart.{% endif %}</div></div>
+      <div class="field"><label>Working directory</label><input type="text" name="working_dir" value="{{ p.working_dir or '' }}"></div>
+      <div class="field"><label>Postgres tables it owns</label><input type="text" name="db_tables" value="{{ p.db_tables }}" placeholder="pomtrader.executions, pomtrader.positions">
+        <div class="hint">Comma-separated. Shows their growth on Usage.</div></div>
+      {% if p.run_mode == "scheduled" %}
+      <div class="field"><label>Schedule (cron)</label><input type="text" name="schedule_cron" value="{{ p.schedule_cron or '' }}" required class="mono">
+        <div class="hint">Saving re-registers the schedule right away.</div></div>
+      {% endif %}
+      <div class="field"><label>Runs on</label>{{ platform_select(p.only_platform) }}</div>
+      <label class="check"><input type="checkbox" name="live_only" {% if p.live_only %}checked{% endif %}><span>Only on the live machine<small>Never started on standby. Use it for anything that places orders.</small></span></label>
+      {% if p.run_mode == "perpetual" %}
+      <label class="check"><input type="checkbox" name="autostart" {% if p.autostart %}checked{% endif %}><span>Autostart when procmon boots</span></label>
+      {% endif %}
+      <div class="actions" style="justify-content:flex-end; margin-top:6px"><button type="button" class="ghost" data-close>Cancel</button><button class="primary" type="submit">Save</button></div>
+    </div>
+  </form>
+</dialog>
 {% endmacro %}
 
 {% set perpetual_processes = project.processes | selectattr("run_mode", "equalto", "perpetual") | list %}
 {% set scheduled_processes = project.processes | selectattr("run_mode", "equalto", "scheduled") | list %}
 
 {% if perpetual_processes %}
-<h2 style="font-size:1em; margin-top:20px;">Perpetual</h2>
-{% for p in perpetual_processes %}{{ process_card(p) }}{% endfor %}
+<div class="section"><h2>Perpetual · {{ perpetual_processes | length }}</h2>
+  <div class="pgrid">{% for p in perpetual_processes %}{{ process_card(p) }}{% endfor %}</div></div>
 {% endif %}
-
 {% if scheduled_processes %}
-<h2 style="font-size:1em; margin-top:20px;">Scheduled</h2>
-{% for p in scheduled_processes %}{{ process_card(p) }}{% endfor %}
+<div class="section"><h2>Scheduled · {{ scheduled_processes | length }}</h2>
+  <div class="pgrid">{% for p in scheduled_processes %}{{ process_card(p) }}{% endfor %}</div></div>
+{% endif %}
+{% if not project.processes %}
+<div class="empty">No processes yet. <a href="#" data-open="new-process">Add the first one.</a></div>
 {% endif %}
 
-<form method="post" action="{{ url_for('set_project_link', project_id=project.id) }}" style="margin-top:20px; display:flex; gap:8px; align-items:center;">
-  <span class="muted">Public link</span>
-  <input type="text" name="public_url" value="{{ project.public_url or '' }}" placeholder="https://app.ahiasolutions.com" style="flex:1; max-width:360px;">
-  <button type="submit">Save</button>
-</form>
+<dialog id="new-process">
+  <form method="post" action="{{ url_for('create_process', project_id=project.id) }}">
+    <div class="dlg-h"><h2>New process</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <div class="dlg-b">
+      <div class="field"><label for="np-name">Name</label><input type="text" id="np-name" name="name" required></div>
+      <div class="field"><label for="np-command">Command</label>
+        <input type="text" id="np-command" name="command" class="mono" placeholder="POMTRADER_ENV=dev python3 -m pomtrader.execution.scheduler" required>
+        <div class="hint">The full shell command line.</div></div>
+      <div class="field"><label for="np-wd">Working directory <span class="muted">(optional)</span></label><input type="text" id="np-wd" name="working_dir"></div>
+      <div class="field"><label for="np-db">Postgres tables it owns <span class="muted">(optional)</span></label>
+        <input type="text" id="np-db" name="db_tables" placeholder="pomtrader.executions, pomtrader.positions">
+        <div class="hint">Comma-separated, for its database growth on Usage. Leave blank if it doesn't write to Postgres.</div></div>
+      <label>Run mode</label>
+      <div class="radio-cards">
+        <label><input type="radio" name="run_mode" value="perpetual" checked onchange="runMode()"><span>Perpetual<small>Kept running, restarted if it crashes.</small></span></label>
+        <label><input type="radio" name="run_mode" value="scheduled" onchange="runMode()"><span>Scheduled<small>Runs on a cron schedule or on demand. Never red.</small></span></label>
+      </div>
+      <div id="np-perpetual"><label class="check"><input type="checkbox" name="autostart"><span>Autostart when procmon boots</span></label></div>
+      <div id="np-scheduled" hidden>
+        <div class="field"><label for="schedule_cron">Schedule (cron: minute hour day month weekday)</label>
+          <input type="text" id="schedule_cron" name="schedule_cron" class="mono" placeholder="0 9 * * *">
+          <div class="hint"><code>*/15 * * * *</code> every 15 min · <code>0 * * * *</code> hourly · <code>0 9 * * 1-5</code> 9am weekdays</div></div>
+      </div>
+      <div class="field"><label>Runs on</label>{{ platform_select("") }}</div>
+      <label class="check"><input type="checkbox" name="live_only"><span>Only on the live machine<small>Never started on standby. Use it for anything that places orders.</small></span></label>
+      <div class="actions" style="justify-content:flex-end; margin-top:6px"><button type="button" class="ghost" data-close>Cancel</button><button class="primary" type="submit">Add process</button></div>
+    </div>
+  </form>
+</dialog>
 
-<form method="post" action="{{ url_for('delete_project', project_id=project.id) }}" style="margin-top:20px;"
-      onsubmit="return confirm('Delete project {{ project.name }}? All its processes must be stopped first.');">
-  <button type="submit" class="danger">Delete project</button>
-</form>
+<dialog id="settings">
+  <div class="dlg-h"><h2>{{ project.name }} settings</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
+  <div class="dlg-b">
+    <form method="post" action="{{ url_for('set_project_link', project_id=project.id) }}">
+      <div class="field"><label for="public_url">Public link</label>
+        <div class="row"><input type="text" id="public_url" name="public_url" value="{{ project.public_url or '' }}" placeholder="https://app.ahiasolutions.com"><button type="submit">Save</button></div>
+        <div class="hint">Shown on the project card. Blank clears it.</div></div>
+    </form>
+    <hr class="sep">
+    <form method="post" action="{{ url_for('delete_project', project_id=project.id) }}"
+          data-confirm="Delete the project {{ project.name }}? Every process in it has to be stopped first.">
+      <div class="row between"><div><b>Delete project</b><div class="small muted">Its processes must all be stopped.</div></div>
+        <button type="submit" class="danger">Delete</button></div>
+    </form>
+  </div>
+</dialog>
+{% endblock %}
 
+{% block scripts %}
 <script>
-// last_started_at/last_stopped_at are stored and rendered server-side as
-// UTC ISO timestamps -- swap them for the browser's own local time here
-// rather than making the server guess the viewer's timezone.
-document.querySelectorAll(".local-time").forEach(el => {
-  const d = new Date(el.dataset.iso + "Z");
-  if (!isNaN(d)) el.textContent = d.toLocaleString();
-});
+const PROJECT_ID = {{ project.id | tojson }};
 
-function toggleNewProcess() {
-  const el = document.getElementById("new-process-form");
-  el.style.display = el.style.display === "none" ? "block" : "none";
-}
-
-function toggleRunMode() {
-  const scheduled = document.querySelector('input[name="run_mode"][value="scheduled"]').checked;
-  document.getElementById("perpetual-options").style.display = scheduled ? "none" : "block";
-  document.getElementById("scheduled-options").style.display = scheduled ? "block" : "none";
+function runMode() {
+  const scheduled = document.querySelector('#new-process input[name="run_mode"][value="scheduled"]').checked;
+  document.getElementById("np-perpetual").hidden = scheduled;
+  document.getElementById("np-scheduled").hidden = !scheduled;
   document.getElementById("schedule_cron").required = scheduled;
 }
 
-function toggleEdit(processId) {
-  const el = document.getElementById("edit-" + processId);
-  el.style.display = el.style.display === "none" ? "block" : "none";
-}
-
 const openLogs = new Set();
+function toggleLog(id) {
+  const wrap = document.getElementById("logwrap-" + id);
+  const open = !wrap.classList.contains("open");
+  wrap.classList.toggle("open", open);
+  document.getElementById("card-" + id).classList.toggle("wide", open);
+  document.getElementById("logbtn-" + id).classList.toggle("on", open);
+  if (open) { openLogs.add(id); refreshLog(id, true); } else openLogs.delete(id);
+}
+async function refreshLog(id, first) {
+  if (!openLogs.has(id)) return;
+  try {
+    const res = await fetch(`/processes/${id}/logs?lines=200`);
+    const data = await res.json();
+    const el = document.getElementById("log-" + id);
+    const atBottom = first || el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
+    el.textContent = data.log || data.error || "(empty)";
+    if (atBottom) el.scrollTop = el.scrollHeight;
+  } catch (e) { /* the next tick tries again */ }
+}
+async function copyLog(id) {
+  try { await navigator.clipboard.writeText(document.getElementById("log-" + id).textContent); pm.toast("Log copied"); }
+  catch (e) { pm.toast("Couldn't copy", true); }
+}
+setInterval(() => openLogs.forEach(id => refreshLog(id)), 3000);
 
-function toggleLog(processId) {
-  const el = document.getElementById("log-" + processId);
-  if (el.style.display === "none") {
-    el.style.display = "block";
-    openLogs.add(processId);
-    refreshLog(processId);
-  } else {
-    el.style.display = "none";
-    openLogs.delete(processId);
+// Status: the chip says what the dot means, and Start vs Stop+Restart follow the live state, so a crash while the
+// page is open brings Start back without a reload.
+function apply(project) {
+  const pd = document.getElementById("project-dot");
+  if (pd) pd.className = "dot " + project.status;
+  for (const p of project.processes) {
+    const [label, cls] = pm.status(p);
+    const chip = document.getElementById("chip-" + p.id);
+    if (chip) { chip.textContent = label; chip.className = "chip " + cls; }
+    const dot = document.getElementById("dot-" + p.id);
+    if (dot) dot.className = "dot " + p.status;
+    if (p.run_mode === "perpetual") {
+      const running = p.status === "green";
+      const start = document.getElementById("start-" + p.id);
+      if (start) start.hidden = running;
+      document.querySelectorAll(".running-" + p.id).forEach(b => b.hidden = !running);
+      const crash = document.getElementById("crash-" + p.id);
+      if (crash && running) crash.remove();
+    }
   }
 }
-
-async function refreshLog(processId) {
-  if (!openLogs.has(processId)) return;
-  try {
-    const res = await fetch(`/processes/${processId}/logs?lines=200`);
-    const data = await res.json();
-    const el = document.getElementById("log-" + processId);
-    if (el) {
-      const wasAtBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
-      el.textContent = data.log;
-      if (wasAtBottom) el.scrollTop = el.scrollHeight;
-    }
-  } catch (e) { /* silent */ }
-}
-
-async function refreshAllOpenLogs() {
-  for (const id of openLogs) await refreshLog(id);
-}
-setInterval(refreshAllOpenLogs, 3000);
-
-// Live-ish status polling -- updates each dot, AND shows/hides the
-// Start button vs. the Stop+Restart pair based on the freshly polled
-// status, so e.g. a perpetual process crashing while the page is open
-// correctly brings the Start button back without needing a manual
-// page reload.
-async function refreshStatuses() {
+apply({{ project | tojson }});
+async function refresh() {
   try {
     const res = await fetch("{{ url_for('api_status') }}");
-    const projects = await res.json();
-    const thisProject = projects.find(p => p.id === "{{ project.id }}");
-    if (!thisProject) return;
-    thisProject.processes.forEach(p => {
-      const dot = document.getElementById("dot-" + p.id);
-      if (dot) dot.className = "dot " + p.status;
-
-      if (p.run_mode === "perpetual") {
-        const startBtn = document.getElementById("start-btn-" + p.id);
-        const runningBtns = document.getElementById("running-btns-" + p.id);
-        const isRunning = p.status === "green";
-        if (startBtn) startBtn.style.display = isRunning ? "none" : "";
-        if (runningBtns) runningBtns.style.display = isRunning ? "contents" : "none";
-      }
-    });
-  } catch (e) { /* silent */ }
+    if (!res.ok) return;
+    const me = (await res.json()).find(p => p.id === PROJECT_ID);
+    if (me) apply(me);
+  } catch (e) { /* a missed poll just waits for the next one */ }
 }
-setInterval(refreshStatuses, 5000);
+setInterval(refresh, 5000);
 </script>
 {% endblock %}

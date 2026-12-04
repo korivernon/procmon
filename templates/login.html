@@ -1,13 +1,25 @@
 {% extends "base.html" %}
-{% block title %}procmon -- login{% endblock %}
+{% block title %}Log in · procmon{% endblock %}
+{% block head %}
+<style>
+  .login { min-height: calc(100dvh - 60px); display: grid; place-items: center; }
+  .login .card { width: min(380px, 100%); padding: 26px; }
+  .login .brand { justify-content: center; font-size: 1.3rem; margin-bottom: 4px; }
+  .login .brand-mark { width: 38px; height: 38px; border-radius: 11px; }
+  .err { color: var(--red); background: var(--red-soft); padding: 9px 12px; border-radius: var(--radius-sm); font-size: 0.88rem; margin-bottom: 14px; }
+</style>
+{% endblock %}
 {% block body %}
-<div class="card" style="margin-top: 20vh;">
-  <h2>procmon</h2>
-  {% if error %}<p style="color: var(--red);">{{ error }}</p>{% endif %}
-  <form method="post">
-    <label for="password">Password</label>
-    <input type="password" id="password" name="password" autofocus>
-    <button class="primary" type="submit" style="width:100%;">Log in</button>
-  </form>
+<div class="login">
+  <div class="card">
+    <div class="brand"><span class="brand-mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span>procmon</div>
+    <p class="muted small" style="text-align:center; margin:0 0 20px">{{ machine.name }} · {{ machine.role }}</p>
+    {% if error %}<div class="err">{{ error }}</div>{% endif %}
+    <form method="post">
+      <div class="field"><label for="password">Password</label>
+        <input type="password" id="password" name="password" autofocus autocomplete="current-password" required></div>
+      <button class="primary block" type="submit">Log in</button>
+    </form>
+  </div>
 </div>
 {% endblock %}

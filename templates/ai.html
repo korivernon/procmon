@@ -1,158 +1,239 @@
 {% extends "base.html" %}
-{% block title %}AI -- procmon{% endblock %}
-{% block body %}
-<div class="topbar">
-  <h1>AI</h1>
-  <a href="{{ url_for('dashboard') }}" class="btn">&larr; All projects</a>
-</div>
-
-<div class="muted" style="margin-bottom:12px;">
-  AI calls from every process procmon starts. A lever takes effect within about 15 seconds. A process is only
-  counted once it has been restarted since this was added.
-</div>
-
-<div class="actions" style="margin-bottom:10px;">
-  <button type="button" class="window-btn" data-window="24h">24h</button>
-  <button type="button" class="window-btn" data-window="7d">7d</button>
-  <button type="button" class="window-btn" data-window="30d">30d</button>
-</div>
-
-<div id="total" class="card" style="margin-bottom:14px;"><div class="muted">Loading&hellip;</div></div>
-<div id="rows"></div>
-
+{% block title %}AI · procmon{% endblock %}
+{% block head %}
 <style>
-  .window-btn.active { background: #2f6fed; border-color: #2f6fed; }
-  .ai-cols { display:flex; justify-content:space-between; align-items:center; gap:12px; }
-  .ai-cols > :first-child { flex:1 0 38%; min-width:0; }
-  .ai-name { font-weight:600; overflow-wrap:anywhere; }
-  .ai-right { display:flex; align-items:center; gap:12px; flex:0 1 auto; min-width:0; }
-  .ai-nums { text-align:right; font-variant-numeric:tabular-nums; }
-  .ai-nums .muted { font-size:0.75em; }
-  .ai-off .ai-name, .ai-off .ai-nums { opacity:0.5; }
-  .ai-project-head { cursor:pointer; }
-  .ai-cats { margin-top:10px; padding-top:6px; border-top:1px solid var(--border); }
-  .ai-cat { padding:7px 0; font-size:0.9em; }
-  .lever { position:relative; width:44px; height:26px; padding:0; border-radius:13px; flex-shrink:0;
-           background:#3a3f4b; border:none; cursor:pointer; transition:background .15s; }
-  .lever::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%;
-                  background:#fff; transition:left .15s; }
-  .lever[aria-checked="true"] { background:var(--green); }
-  .lever[aria-checked="true"]::after { left:21px; }
-  .lever:disabled { opacity:0.5; cursor:default; }
-  .off-tag { color:var(--red); font-size:0.8em; font-weight:600; }
+  .limit-card { display: grid; grid-template-columns: auto 1fr auto; gap: 16px; align-items: center; color: inherit; }
+  .limit-card:hover { border-color: var(--border-2); }
+  .donut { width: 64px; height: 64px; border-radius: 50%; position: relative; display: grid; place-items: center;
+           background: conic-gradient(var(--ring, var(--accent)) calc(var(--p, 0) * 1%), var(--track) 0); }
+  .donut::before { content: ""; position: absolute; inset: 7px; border-radius: 50%; background: var(--card); }
+  .donut b { position: relative; font-size: 0.95rem; font-variant-numeric: tabular-nums; }
+  .limit-card .big { font-size: 1.15rem; font-weight: 700; }
+  .limit-card .tipline { margin-top: 6px; font-size: 0.84rem; color: var(--text); }
+  @media (max-width: 760px) { .limit-card { grid-template-columns: auto 1fr; } .limit-card .go { display: none; } }
+
+  .tabs { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 22px 0 14px; }
+  .ai-row { display: flex; align-items: center; gap: 12px; }
+  .ai-row .nm { font-weight: 650; overflow-wrap: anywhere; }
+  .ai-row .money { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ai-row .money b { font-size: 1rem; }
+  .ai-off .nm, .ai-off .money { opacity: .45; }
+  .proj-head { cursor: pointer; }
+  .caret { display: inline-block; transition: transform .15s; color: var(--faint); }
+  .open .caret { transform: rotate(90deg); }
+  .cats { margin-top: 12px; border-top: 1px solid var(--border); }
+  .cat { padding: 9px 0 9px 14px; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+  .cat:last-child { border-bottom: none; padding-bottom: 0; }
+  .share { height: 4px; border-radius: 4px; background: var(--track); margin-top: 6px; overflow: hidden; max-width: 260px; }
+  .share i { display: block; height: 100%; background: var(--accent); }
+
+  .paper { background: #fff; color: #111; border-radius: var(--radius); padding: 22px; border: 1px solid var(--border); overflow-x: auto; }
+  .paper table { max-width: 100%; }
+  @media (max-width: 760px) { .paper { padding: 14px; } }
+  .recap-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .skeleton { height: 14px; border-radius: 6px; background: linear-gradient(90deg, var(--track), var(--card-2), var(--track));
+              background-size: 200% 100%; animation: shimmer 1.3s infinite; margin: 10px 0; }
+  @keyframes shimmer { to { background-position: -200% 0; } }
 </style>
+{% endblock %}
+{% block body %}
+<div class="page-head">
+  <div>
+    <h1>AI</h1>
+    <p>Every AI call from the processes procmon starts, with a switch for each app and agent (takes effect within about
+      15 seconds), plus Claude Code on your plan.</p>
+  </div>
+</div>
 
+<a class="card limit-card" id="limit-card" href="{{ url_for('claude_dashboard') }}" hidden>
+  <div class="donut" id="donut"><b id="donut-pct">--</b></div>
+  <div class="grow">
+    <div class="muted small">Claude Code · this 5-hour window</div>
+    <div class="big" id="limit-line">--</div>
+    <div class="muted small" id="limit-sub2"></div>
+    <div class="tipline" id="limit-tip" hidden></div>
+  </div>
+  <span class="btn sm go">Details →</span>
+</a>
+
+<div class="tabs">
+  <div class="seg" role="tablist">
+    <button type="button" data-tab="spend" class="on">Spend &amp; switches</button>
+    <button type="button" data-tab="recap">Daily recap</button>
+  </div>
+  <div class="seg" id="windows">
+    <button type="button" data-window="24h" class="on">24h</button>
+    <button type="button" data-window="7d">7d</button>
+    <button type="button" data-window="30d">30d</button>
+  </div>
+</div>
+
+<div id="tab-spend">
+  <div class="stats" id="totals"><div class="stat"><div class="skeleton" style="width:60%"></div><div class="skeleton" style="width:40%"></div></div></div>
+  <div class="section stack" id="rows"></div>
+</div>
+
+<div id="tab-recap" hidden>
+  <div class="recap-bar">
+    <div class="small muted" id="recap-meta">The 5 PM email, built on demand: today, the last 7 days and the month so far.</div>
+    <button type="button" class="sm" id="recap-rebuild">Rebuild now</button>
+  </div>
+  <div id="recap-body"><div class="card"><div class="skeleton"></div><div class="skeleton" style="width:70%"></div><div class="skeleton" style="width:85%"></div>
+    <p class="muted small" style="margin:10px 0 0">Building the recap: it reads every transcript, so the first one takes about a minute.</p></div></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
 <script>
-let data = null, currentWindow = "24h", busy = false;
+let data = null, win = "24h", busy = false;
 const expanded = new Set();
-
-const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const esc = pm.esc;
 
 function money(w) {
   if (w.cost === 0 && w.unpriced) return "unpriced";
-  const cost = w.cost >= 100 ? `$${w.cost.toFixed(0)}` : `$${w.cost.toFixed(2)}`;
-  return w.unpriced ? `${cost} + unpriced` : cost;
+  const c = w.cost >= 100 ? `$${Math.round(w.cost).toLocaleString("en-US")}` : `$${w.cost.toFixed(2)}`;
+  return w.unpriced ? `${c} + unpriced` : c;
 }
-
-function tokens(n) {
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
-  if (n >= 1e3) return `${(n / 1e3).toFixed(0)}k`;
-  return String(n);
-}
-
+const tokens = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : String(n);
 function detail(w) {
-  const parts = [`${w.calls} call${w.calls === 1 ? "" : "s"}`, `${tokens(w.tokens)} tokens`];
+  const parts = [`${w.calls.toLocaleString()} call${w.calls === 1 ? "" : "s"}`, `${tokens(w.tokens)} tokens`];
   if (w.errors) parts.push(`${w.errors} failed`);
   if (w.blocked) parts.push(`${w.blocked} blocked`);
   return parts.join(" · ");
 }
-
-function lever(on, label, attrs) {
-  return `<button type="button" class="lever" role="switch" aria-checked="${on}" aria-label="${esc(label)}" ${attrs}></button>`;
-}
+const sw = (on, label, attrs) => `<button type="button" class="switch" role="switch" aria-checked="${on}" aria-label="${esc(label)}" ${attrs}></button>`;
 
 function render() {
   if (!data) return;
-  let cost = 0, calls = 0, blocked = 0, toks = 0, unpriced = 0, errors = 0;
-  for (const p of data.projects) {
-    const w = p.windows[currentWindow];
-    cost += w.cost; calls += w.calls; blocked += w.blocked; toks += w.tokens; unpriced += w.unpriced; errors += w.errors;
-  }
-  document.getElementById("total").innerHTML = `<div class="ai-cols">
-    <div class="ai-name">All projects</div>
-    <div class="ai-nums"><div>${money({cost, unpriced})}</div>
-    <div class="muted">${detail({calls, tokens: toks, errors, blocked})}</div></div></div>`;
+  const t = {cost: 0, calls: 0, blocked: 0, tokens: 0, unpriced: 0, errors: 0};
+  for (const p of data.projects) for (const k in t) t[k] += p.windows[win][k];
+  const off = data.projects.filter(p => !p.enabled).length;
+  document.getElementById("totals").innerHTML = `
+    <div class="stat"><div class="v">${money(t)}</div><div class="k">apps, last ${win}</div></div>
+    <div class="stat"><div class="v">${t.calls.toLocaleString()}</div><div class="k">calls${t.errors ? ` · ${t.errors} failed` : ""}</div></div>
+    <div class="stat"><div class="v">${tokens(t.tokens)}</div><div class="k">tokens</div></div>
+    <div class="stat ${off ? "red" : ""}"><div class="v">${off}</div><div class="k">apps with AI off${t.blocked ? ` · ${t.blocked} calls blocked` : ""}</div></div>`;
 
-  const spend = p => p.windows[currentWindow].cost;
-  const sorted = [...data.projects].sort((a, b) => spend(b) - spend(a) || b.windows[currentWindow].calls - a.windows[currentWindow].calls || a.name.localeCompare(b.name));
+  const cost = p => p.windows[win].cost;
+  const max = Math.max(0.0001, ...data.projects.map(cost));
+  const sorted = [...data.projects].sort((a, b) => cost(b) - cost(a) || b.windows[win].calls - a.windows[win].calls || a.name.localeCompare(b.name));
   document.getElementById("rows").innerHTML = sorted.map(p => {
-    const w = p.windows[currentWindow];
-    const cats = [...p.categories].sort((a, b) => b.windows[currentWindow].cost - a.windows[currentWindow].cost
-      || b.windows[currentWindow].calls - a.windows[currentWindow].calls || a.name.localeCompare(b.name));
-    const status = !p.enabled ? '<span class="off-tag">AI off</span>'
-      : p.reporting.length ? `Tracking ${esc(p.reporting.join(", "))}` : "No AI seen";
+    const w = p.windows[win], open = expanded.has(p.id);
+    const cats = [...p.categories].sort((a, b) => b.windows[win].cost - a.windows[win].cost || b.windows[win].calls - a.windows[win].calls || a.name.localeCompare(b.name));
+    const status = !p.enabled ? `<span class="chip red">AI off</span>` : p.reporting.length
+      ? `<span class="chip green"><span class="dot sm green"></span>${esc(p.reporting.join(", "))}</span>`
+      : `<span class="small muted">${p.windows["30d"].calls ? "Not reporting right now" : "No AI seen"}</span>`;
     const catRows = cats.map(c => {
-      const cw = c.windows[currentWindow];
-      return `<div class="ai-cols ai-cat ${c.enabled && p.enabled ? "" : "ai-off"}">
-        <div><div class="ai-name" style="font-weight:500">${esc(c.name)}</div><div class="muted">${detail(cw)}</div></div>
-        <div class="ai-right"><div class="ai-nums">${money(cw)}</div>
-        ${lever(c.enabled, `AI for ${c.name}`, `data-project="${esc(p.id)}" data-category="${esc(c.name)}" ${p.enabled ? "" : "disabled"}`)}</div></div>`;
+      const cw = c.windows[win];
+      return `<div class="ai-row cat ${c.enabled && p.enabled ? "" : "ai-off"}">
+        <div class="grow"><div class="nm" style="font-weight:550">${esc(c.name)}</div><div class="tiny muted">${detail(cw)}</div></div>
+        <div class="money">${money(cw)}</div>
+        ${sw(c.enabled, `AI for ${c.name}`, `data-project="${esc(p.id)}" data-category="${esc(c.name)}" ${p.enabled ? "" : "disabled"}`)}</div>`;
     }).join("");
-    return `<div class="card ${p.enabled ? "" : "ai-off-card"}">
-      <div class="ai-cols ai-project-head ${p.enabled ? "" : "ai-off"}" data-toggle="${esc(p.id)}">
-        <div><div class="ai-name">${esc(p.name)}${cats.length ? ` <span class="muted">${expanded.has(p.id) ? "▾" : "▸"} ${cats.length}</span>` : ""}</div>
-        <div class="muted">${status}</div></div>
-        <div class="ai-right"><div class="ai-nums"><div>${money(w)}</div><div class="muted">${detail(w)}</div></div>
-        ${lever(p.enabled, `AI for ${p.name}`, `data-project="${esc(p.id)}" data-category=""`)}</div>
+    return `<div class="card ${open ? "open" : ""}">
+      <div class="ai-row proj-head ${p.enabled ? "" : "ai-off"}" data-toggle="${esc(p.id)}">
+        <div class="grow">
+          <div class="row" style="gap:8px">${cats.length ? `<span class="caret">▸</span>` : ""}<span class="nm">${esc(p.name)}</span>${cats.length ? `<span class="tiny muted">${cats.length} agent${cats.length === 1 ? "" : "s"}</span>` : ""}</div>
+          <div class="row wrap-row" style="gap:8px; margin-top:4px">${status}<span class="tiny muted">${detail(w)}</span></div>
+          <div class="share"><i style="width:${cost(p) / max * 100}%"></i></div>
+        </div>
+        <div class="money"><b>${money(w)}</b></div>
+        ${sw(p.enabled, `AI for ${p.name}`, `data-project="${esc(p.id)}" data-category=""`)}
       </div>
-      ${expanded.has(p.id) && cats.length ? `<div class="ai-cats">${catRows}</div>` : ""}
+      ${open && cats.length ? `<div class="cats">${catRows}</div>` : ""}
     </div>`;
-  }).join("");
+  }).join("") || `<div class="empty">No AI calls recorded yet.</div>`;
 }
 
 async function load() {
   if (busy) return;
-  const res = await fetch("{{ url_for('api_ai_summary') }}");
-  if (res.ok) { data = await res.json(); if (!busy) render(); }
+  try {
+    const res = await fetch("{{ url_for('api_ai_summary') }}");
+    if (res.ok) { data = await res.json(); if (!busy) render(); }
+  } catch (e) { /* the next tick tries again */ }
 }
 
 document.getElementById("rows").addEventListener("click", async ev => {
-  const button = ev.target.closest(".lever");
+  const button = ev.target.closest(".switch");
   if (button) {
     ev.stopPropagation();
+    if (button.disabled) return;
     const on = button.getAttribute("aria-checked") !== "true";
     const category = button.dataset.category;
-    if (!on && !category) {
-      const name = data.projects.find(p => p.id === button.dataset.project).name;
-      if (!confirm(`Turn off all AI for ${name}? Anything in it that needs AI will fail until you turn this back on.`)) return;
-    }
-    busy = true;
-    button.disabled = true;
+    const name = data.projects.find(p => p.id === button.dataset.project).name;
+    if (!on && !category && !confirm(`Turn off all AI for ${name}? Anything in it that needs AI will fail until you turn this back on.`)) return;
+    busy = true; button.disabled = true;
     try {
       const res = await fetch("{{ url_for('api_ai_lever') }}", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({project_id: button.dataset.project, category, enabled: on})});
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    } catch (e) {
-      alert(`Could not change the lever: ${e.message}`);
-    }
+      pm.toast(`${category || name}: AI ${on ? "on" : "off"}`);
+    } catch (e) { pm.toast(`Couldn't change the switch: ${e.message}`, true); }
     busy = false;
     await load();
     return;
   }
   const head = ev.target.closest("[data-toggle]");
-  if (head) {
-    const id = head.dataset.toggle;
-    expanded.has(id) ? expanded.delete(id) : expanded.add(id);
-    render();
-  }
+  if (head) { const id = head.dataset.toggle; expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); }
 });
-
-document.querySelectorAll(".window-btn").forEach(b => b.addEventListener("click", () => {
-  currentWindow = b.dataset.window;
-  document.querySelectorAll(".window-btn").forEach(x => x.classList.toggle("active", x === b));
+document.querySelectorAll("#windows button").forEach(b => b.addEventListener("click", () => {
+  win = b.dataset.window;
+  document.querySelectorAll("#windows button").forEach(x => x.classList.toggle("on", x === b));
   render();
 }));
-document.querySelector('.window-btn[data-window="24h"]').classList.add("active");
+
+// ---- Claude limit card (fed by the header's pace poll) ----
+window.addEventListener("claude-pace", ev => {
+  const p = ev.detail, card = document.getElementById("limit-card");
+  if (p.pct == null && !p.title) return;
+  card.hidden = false;
+  const pct = p.pct == null ? 0 : Math.min(p.pct, 100);
+  const donut = document.getElementById("donut");
+  donut.style.setProperty("--p", pct);
+  donut.style.setProperty("--ring", p.hit || pct >= 100 ? "var(--red)" : pct >= 80 ? "var(--amber)" : "var(--accent)");
+  document.getElementById("donut-pct").textContent = p.pct == null ? "--" : `${Math.round(p.pct)}%`;
+  document.getElementById("limit-line").textContent = p.line || "";
+  document.getElementById("limit-sub2").textContent = p.sub || "";
+  const tip = document.getElementById("limit-tip");
+  tip.hidden = !p.tip;
+  if (p.tip) tip.textContent = "✨ " + p.tip.split("\n")[0].replace(/^[-•*\d.\s]+/, "");
+});
+
+// ---- Daily recap ----
+let recapTimer = null, recapAt = null;
+async function loadRecap(rebuild) {
+  clearTimeout(recapTimer);
+  const btn = document.getElementById("recap-rebuild");
+  try {
+    const res = await fetch("{{ url_for('api_ai_recap') }}" + (rebuild ? "?rebuild=1" : ""), {method: rebuild ? "POST" : "GET"});
+    const r = await res.json();
+    btn.disabled = r.building;
+    btn.textContent = r.building ? "Building…" : "Rebuild now";
+    if (r.html && r.built_at !== recapAt) {
+      recapAt = r.built_at;
+      document.getElementById("recap-body").innerHTML = `<div class="paper">${r.html}</div>`;
+    }
+    const meta = document.getElementById("recap-meta");
+    meta.textContent = r.built_at
+      ? `As of ${new Date(r.built_at).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}${r.building ? " · refreshing…" : ""} · the same report as the 5 PM email`
+      : r.error ? "" : "Building the recap…";
+    if (r.error && !r.html) document.getElementById("recap-body").innerHTML = `<div class="card"><b>Couldn't build the recap.</b><div class="small muted">${esc(r.error)}</div></div>`;
+    if (r.building) recapTimer = setTimeout(() => loadRecap(false), 3000);
+  } catch (e) { recapTimer = setTimeout(() => loadRecap(false), 5000); }
+}
+document.getElementById("recap-rebuild").addEventListener("click", () => loadRecap(true));
+
+function showTab(name) {
+  document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
+  document.getElementById("tab-spend").hidden = name !== "spend";
+  document.getElementById("tab-recap").hidden = name !== "recap";
+  document.getElementById("windows").hidden = name !== "spend";
+  if (name === "recap" && !recapAt) loadRecap(false);
+  history.replaceState(null, "", name === "recap" ? "#recap" : location.pathname);
+}
+document.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
+showTab(location.hash === "#recap" ? "recap" : "spend");
+
 load();
 setInterval(load, 15000);
 </script>
