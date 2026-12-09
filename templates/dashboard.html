@@ -18,6 +18,14 @@
   .proc .st.red { color: var(--red); font-weight: 600; } .proc .st.amber { color: var(--amber); } .proc .st.green { color: var(--muted); }
   .stat[data-filter] { cursor: pointer; transition: border-color .15s; }
   .stat[data-filter]:hover, .stat.picked { border-color: var(--accent); }
+  /* other machines (nodes.py) */
+  .node-h { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .node-h h2 { margin: 0; }
+  .node .proc .acts { display: flex; gap: 4px; }
+  .node .proc .acts button { padding: 3px 8px; font-size: 0.74rem; border-radius: 7px; }
+  .node .proc .acts button[disabled] { opacity: .5; }
+  #node-log pre { max-height: 60vh; overflow: auto; font-size: 0.75rem; white-space: pre-wrap; word-break: break-all; margin: 0; }
+  #node-log { width: min(900px, 96vw); }
 </style>
 {% endblock %}
 {% block body %}
@@ -72,6 +80,13 @@
   <div class="empty" id="no-match" style="display:none">Nothing matches.</div>
   {% if not projects %}<div class="empty">No projects yet. Add one to start managing its processes.</div>{% endif %}
 </div>
+
+<div id="nodes"></div>
+
+<dialog id="node-log">
+  <div class="dlg-h"><h2 id="node-log-t">Log</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
+  <div class="dlg-b"><pre id="node-log-b">Loading…</pre></div>
+</dialog>
 
 <dialog id="new-project">
   <form method="post" action="{{ url_for('create_project') }}">
@@ -155,5 +170,65 @@ async function refresh() {
   } catch (e) { /* a missed poll just waits for the next one */ }
 }
 setInterval(refresh, 5000);
+
+// ---- Other machines (procmon/nodes.py): each one's projects, with start / stop / restart / run and its logs.
+const esc = pm.esc;
+function nodeActions(node, p) {
+  const b = (a, t, cls = "") => `<button type="button" class="${cls}" data-node="${esc(node)}" data-pid="${esc(p.id)}" data-act="${a}" data-name="${esc(p.name)}">${t}</button>`;
+  const log = `<button type="button" class="ghost" data-node="${esc(node)}" data-pid="${esc(p.id)}" data-log="1" data-name="${esc(p.name)}">Log</button>`;
+  if (p.run_mode === "scheduled") return (p.status === "green" && p.desired_state === "running" ? b("stop-scheduled", "Stop", "danger") : b("trigger", "Run")) + log;
+  if (p.desired_state === "running" || p.status === "green") return b("restart", "Restart") + b("stop", "Stop", "danger") + log;
+  return b("start", "Start", "primary") + log;
+}
+function drawNodes(nodes) {
+  const box = document.getElementById("nodes");
+  if (document.querySelector("#nodes button[disabled]")) return;      // an action is in flight: draw after it
+  box.innerHTML = nodes.map(n => {
+    const head = `<div class="node-h"><span class="dot ${n.ok ? "green" : "red"}"></span><h2>${esc(n.name)}</h2>
+      <span class="chip ${n.ok ? "" : "red"}">${n.ok ? esc(n.role || "") + (n.ms ? " · " + n.ms + " ms" : "") : "unreachable"}</span>
+      <a class="small" href="${esc(n.url)}" target="_blank" rel="noopener">open ↗</a></div>`;
+    if (!n.ok) return `<div class="section node">${head}<div class="muted small">${esc(n.error)}</div></div>`;
+    const cards = (n.projects || []).map(proj => `<div class="card proj">
+        <div class="proj-h"><span class="dot ${esc(proj.status)}"></span><span class="name grow ellipsis">${esc(proj.name)}</span></div>
+        ${proj.public_url ? `<a class="proj-url ellipsis" href="${esc(proj.public_url)}" target="_blank" rel="noopener">${esc(proj.public_url.replace("https://", ""))} ↗</a>` : ""}
+        <div class="procs">${proj.processes.map(p => { const [label, cls] = pm.status(p); return `<div class="proc">
+          <span class="dot sm ${esc(p.status)}"></span><span class="nm">${esc(p.name)}</span><span class="st ${cls}">${esc(label)}</span>
+          <span class="acts">${nodeActions(n.name, p)}</span></div>`; }).join("") || '<div class="muted small">No processes yet</div>'}</div>
+      </div>`).join("");
+    return `<div class="section node">${head}<div class="grid">${cards}</div></div>`;
+  }).join("");
+}
+async function refreshNodes() {
+  try { const r = await fetch("/api/nodes"); if (r.ok) drawNodes(await r.json()); } catch (e) { /* next poll */ }
+}
+document.getElementById("nodes").addEventListener("click", async ev => {
+  const btn = ev.target.closest("button[data-node]");
+  if (!btn) return;
+  const {node, pid, act, name} = btn.dataset;
+  if (btn.dataset.log) {
+    document.getElementById("node-log-t").textContent = `${name} on ${node}`;
+    document.getElementById("node-log-b").textContent = "Loading…";
+    document.getElementById("node-log").showModal();
+    const r = await fetch(`/nodes/${encodeURIComponent(node)}/processes/${encodeURIComponent(pid)}/logs?lines=300`);
+    const pre = document.getElementById("node-log-b");
+    pre.textContent = (await r.json()).log || "(empty)";
+    pre.scrollTop = pre.scrollHeight;
+    return;
+  }
+  if ((act === "stop" || act === "restart") && !confirm(`${act === "stop" ? "Stop" : "Restart"} ${name} on ${node}?`)) return;
+  btn.closest(".acts").querySelectorAll("button").forEach(b => b.disabled = true);
+  btn.textContent = "…";
+  let msg = "";
+  try {
+    const r = await fetch(`/nodes/${encodeURIComponent(node)}/processes/${encodeURIComponent(pid)}/${act}`, {method: "POST"});
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok || body.ok === false) msg = body.error || `HTTP ${r.status}`;
+  } catch (e) { msg = "No answer"; }
+  btn.closest(".acts").querySelectorAll("button").forEach(b => b.disabled = false);
+  pm.toast(msg ? `${name} on ${node}: ${msg}` : `${name} on ${node}: ${act === "trigger" ? "run started" : act + (act.endsWith("p") ? "ped" : "ed")}`, !!msg);
+  refreshNodes();
+});
+refreshNodes();
+setInterval(refreshNodes, 15000);
 </script>
 {% endblock %}

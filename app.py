@@ -108,6 +108,7 @@ from procmon import ai_usage
 from procmon import claude_usage
 from procmon import emailer
 from procmon import machine
+from procmon import nodes
 from procmon import photon_client
 from procmon import process_manager as pm
 from procmon import usage_tracker
@@ -122,6 +123,7 @@ if not app.secret_key:
         "FLASK_SECRET_KEY must be set -- generate one with: "
         "python3 -c \"import secrets; print(secrets.token_hex(32))\""
     )
+nodes.register(app)       # /node/api/* (this machine, to a hub) and /api/nodes (other machines, here)
 
 RECONCILE_INTERVAL_SECONDS = 15
 CRASH_LOOP_WINDOW_MINUTES = 5
