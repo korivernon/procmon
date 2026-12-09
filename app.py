@@ -362,7 +362,8 @@ def login():
             return redirect(url_for("dashboard"))
         return render_template("login.html", error=error, bare=True,
                                username=request.form.get("username", "")), 401
-    return render_template("login.html", error=None, bare=True, username="")
+    return render_template("login.html", error=None, bare=True,
+                           username=os.environ.get("PROCMON_OWNER", "soccermomkori"))
 
 
 @app.route("/logout", methods=["POST"])
