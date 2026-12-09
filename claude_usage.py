@@ -413,12 +413,60 @@ def tip_for(p, ws, limit, now=None):
             return dict(cached)
         if not tip_due(p, limit) or not _tips_on():
             return None
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            return {"text": None, "pending": False, "error": "Add ANTHROPIC_API_KEY to procmon/.env to get Haiku's ideas here."}
-        _tips[key] = {"text": None, "pending": True, "error": None, "at": None, "cost": None}
-    threading.Thread(target=_ask_haiku, args=(key, _tip_prompt(p, ws, limit, now or datetime.now(timezone.utc))),
-                     daemon=True).start()
-    return {"text": None, "pending": True, "error": None}
+        on_ahia = _ahia_usable()
+        if not on_ahia and not os.environ.get("ANTHROPIC_API_KEY"):
+            return {"text": None, "pending": False, "by": "Haiku",
+                    "error": "Add ANTHROPIC_API_KEY to procmon/.env to get Haiku's ideas here, or choose ahïa on the AI page."}
+        by = "ahïa" if on_ahia else "Haiku"
+        _tips[key] = {"text": None, "pending": True, "error": None, "at": None, "cost": None, "by": by}
+    threading.Thread(target=_ask_ahia if on_ahia else _ask_haiku,
+                     args=(key, _tip_prompt(p, ws, limit, now or datetime.now(timezone.utc))), daemon=True).start()
+    return {"text": None, "pending": True, "error": None, "by": by}
+
+
+def _ahia_usable():
+    """Tips go to the owner's own models (ahia_models.py) when chosen on /ai, linked, and allowed to run on their own."""
+    try:
+        from procmon import ahia_models
+        return ahia_models.usable()
+    except Exception:
+        logging.getLogger(__name__).exception("claude_usage: ahïa check failed")
+        return False
+
+
+TIP_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["tips"],
+              "properties": {"tips": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string"}}}}
+
+
+def _ask_ahia(key, prompt):
+    """The same prompt on ahïa (run_task, can take minutes on a CPU: this is already its own thread). An error or an
+    answer that doesn't fit falls back to Haiku when there's an API key, with the problem shown on the tip."""
+    from procmon import ahia_models
+    try:
+        out = ahia_models.run(TIP_SYSTEM + "\n\n" + prompt, schema=TIP_SCHEMA, timeout=900)
+        tips = out.get("tips") if isinstance(out, dict) else None
+        if not (isinstance(tips, list) and tips and all(isinstance(t, str) for t in tips)):
+            raise ahia_models.client.AhiaError("ahïa's answer didn't fit (expected a list of tips)")
+        lines = [ln.strip().lstrip("-•*0123456789.) ").strip() for ln in tips if ln.strip()]
+        if not lines:
+            raise ahia_models.client.AhiaError("ahïa had nothing to add")
+        ahia_models.note()
+        result = {"text": "\n".join(lines[:3]), "pending": False, "error": None,
+                  "at": datetime.now(timezone.utc).isoformat(), "cost": None, "by": "ahïa"}
+        with _tips_lock:
+            _tips[key] = result
+    except Exception as exc:
+        why = str(exc) if isinstance(exc, ahia_models.client.AhiaError) else type(exc).__name__
+        if getattr(exc, "noted", False) is False:
+            ahia_models.note(why)
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            _ask_haiku(key, prompt)
+            with _tips_lock:
+                _tips[key]["note"] = f"ahïa didn't answer ({why}); Haiku did instead."
+        else:
+            with _tips_lock:
+                _tips[key] = {"text": None, "pending": False, "error": f"ahïa didn't answer: {why}",
+                              "at": datetime.now(timezone.utc).isoformat(), "cost": None, "by": "ahïa"}
 
 
 def _skills():
@@ -470,7 +518,8 @@ TIP_SYSTEM = ("You help someone get full value from a Claude Code subscription w
 
 
 def _ask_haiku(key, prompt):
-    result = {"text": None, "pending": False, "error": None, "at": datetime.now(timezone.utc).isoformat(), "cost": None}
+    result = {"text": None, "pending": False, "error": None, "at": datetime.now(timezone.utc).isoformat(), "cost": None,
+              "by": "Haiku"}
     try:
         import anthropic
         client = anthropic.Anthropic(timeout=40.0, max_retries=1)

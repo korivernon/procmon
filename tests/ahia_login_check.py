@@ -5,6 +5,7 @@ from procmon import ahia_id_client as C
 
 A.app.config["TESTING"] = True
 A.check_password = lambda p: p == "local-pw"
+A.ahia_models.refresh_in_background = lambda: None      # signing in checks the ahïa models link: never for real here
 
 
 class R:

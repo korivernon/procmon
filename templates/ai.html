@@ -86,6 +86,22 @@
   <span class="btn sm go">Details →</span>
 </a>
 
+<div class="card" id="ahia-card" style="margin-top:12px">
+  <div class="card-h"><h2>procmon's own AI</h2><span class="tiny muted" id="ahia-chip"></span></div>
+  <div class="seg" id="ahia-mode" role="radiogroup" aria-label="AI for procmon's own work">
+    <button type="button" data-mode="anthropic" class="on">Claude Haiku (Anthropic API)</button>
+    <button type="button" data-mode="ahia">ahïa — your models (on your server)</button>
+  </div>
+  <div class="small" id="ahia-status" style="margin-top:10px">Checking ahïa…</div>
+  <div class="row wrap-row" style="margin-top:8px; gap:8px">
+    <label class="small muted" for="ahia-model">ahïa model</label>
+    <select id="ahia-model" style="max-width:280px" disabled><option value="default">Default</option></select>
+    <button type="button" class="sm" id="ahia-check">Check again</button>
+  </div>
+  <div class="tiny muted" id="ahia-where" style="margin-top:10px"></div>
+  <div class="tiny" id="ahia-error" style="margin-top:6px; color:var(--red)" hidden></div>
+</div>
+
 <div class="tabs">
   <div class="seg" role="tablist">
     <button type="button" data-tab="spend" class="on">Spend &amp; switches</button>
@@ -397,6 +413,65 @@ function showTab(name) {
 }
 document.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
 showTab(["#recap", "#history"].includes(location.hash) ? location.hash.slice(1) : "spend");
+
+// procmon's own AI choice (ahia_models.py). Always shown, linked or not; ahïa is only used once it's picked here.
+let ahia = null;
+const AHIA_STATUS = {
+  allowed: "Linked to your ahïa account.",
+  off: "Switched off in ahïa › Settings › Connected apps. Switch procmon back on there, then Check again.",
+  no_account: "Your ahïa ID account has no ahïa AI account yet. Make one in ahïa, then Check again.",
+  pending: "Waiting for you to allow procmon in ahïa › Settings › Connected apps, then Check again.",
+  error: "Couldn't reach ahïa just now. Check again in a bit.",
+  none: "Not linked yet. Check again to link procmon to ahïa.",
+  not_configured: "ahïa ID isn't set up for procmon (AHIA_ID_URL / AHIA_ID_KEY in its .env), so it can't link.",
+};
+function renderAhia() {
+  const a = ahia; if (!a) return;
+  document.querySelectorAll("#ahia-mode button").forEach(b => {
+    b.classList.toggle("on", b.dataset.mode === a.mode);
+    b.disabled = b.dataset.mode === "ahia" && !a.linked;
+  });
+  let st = esc(AHIA_STATUS[a.status] || a.status);
+  if (a.message && a.status !== "allowed") st += ` <span class="muted">(${esc(a.message)})</span>`;
+  else if (a.message) st += ` <span class="muted">Last check: ${esc(a.message)}</span>`;
+  if (a.status === "allowed") st += a.auto ? " ahïa lets procmon send work on its own." : "";
+  if (a.local_only === false && a.status === "allowed") st += " ahïa may send work beyond your server.";
+  document.getElementById("ahia-status").innerHTML = st;
+  document.getElementById("ahia-chip").textContent = a.mode === "ahia" ? "using ahïa" : "using Claude Haiku";
+  const sel = document.getElementById("ahia-model");
+  sel.innerHTML = `<option value="default">Default</option>` + a.models.map(m =>
+    `<option value="${esc(m.id)}">${esc(m.label)}${m.vision ? " (photos)" : ""}</option>`).join("");
+  sel.value = a.model; sel.disabled = !a.linked;
+  const tipsTo = a.mode === "ahia" && a.auto ? "ahïa" : "Claude Haiku" + (a.anthropic_key ? "" : " (needs ANTHROPIC_API_KEY in procmon/.env)");
+  document.getElementById("ahia-where").innerHTML = [
+    `<b>Ideas to use the rest of a Claude Code window</b> (Claude page): ${esc(tipsTo)}.` + (a.auto_note ? ` ${esc(a.auto_note)}` : "")
+      + (a.mode === "ahia" ? " If ahïa fails, Haiku answers instead." : ""),
+    `<b>Daily recap email</b>: no AI, built from the records.`,
+    `Models listed: ${a.models.length ? esc(a.models.map(m => m.label).join(", ")) : "none known yet"}.`,
+    `Nothing here needs web search or tools, so nothing has to stay on Claude.`,
+  ].join("<br>");
+  const err = document.getElementById("ahia-error");
+  err.hidden = !a.last_error;
+  if (a.last_error) err.textContent = `Last ahïa problem (${new Date(a.last_error_at).toLocaleString()}): ${a.last_error}`;
+}
+async function loadAhia(check) {
+  const btn = document.getElementById("ahia-check"); btn.disabled = true;
+  try {
+    const res = await fetch("{{ url_for('api_ai_ahia') }}" + (check ? "?check=1" : ""));
+    if (res.ok) { ahia = await res.json(); renderAhia(); }
+    else document.getElementById("ahia-status").textContent = "Couldn't load the ahïa status.";
+  } catch (e) { document.getElementById("ahia-status").textContent = "Couldn't load the ahïa status."; }
+  btn.disabled = false;
+}
+async function chooseAhia(body) {
+  const res = await fetch("{{ url_for('api_ai_ahia') }}", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const d = await res.json();
+  if (res.ok) { ahia = d; renderAhia(); } else alert(d.error || "Couldn't save that.");
+}
+document.querySelectorAll("#ahia-mode button").forEach(b => b.addEventListener("click", () => chooseAhia({mode: b.dataset.mode})));
+document.getElementById("ahia-model").addEventListener("change", e => chooseAhia({model: e.target.value}));
+document.getElementById("ahia-check").addEventListener("click", () => loadAhia(true));
+loadAhia(false);
 
 load();
 setInterval(load, 15000);

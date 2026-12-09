@@ -120,10 +120,11 @@ function tip(r) {
   el.hidden = !t;
   if (!t) return;
   const body = t.text ? `<ol>${t.text.split("\n").map(l => `<li>${esc(l)}</li>`).join("")}</ol>`
-    : t.pending ? `<div class="small muted" style="margin-top:6px">Asking Haiku…</div>`
+    : t.pending ? `<div class="small muted" style="margin-top:6px">Asking ${esc(t.by || "Haiku")}…</div>`
     : `<div class="small muted" style="margin-top:6px">${esc(t.error || "")}</div>`;
+  const note = t.note ? `<div class="tiny muted" style="margin-top:6px">${esc(t.note)}</div>` : "";
   el.innerHTML = `<div class="card tipcard"><div class="row between"><b>✨ Ideas to use the rest of this window</b>
-    <span class="tiny muted">Haiku${t.cost ? ` · $${t.cost.toFixed(4)}` : ""}</span></div>${body}</div>`;
+    <span class="tiny muted">${esc(t.by || "Haiku")}${t.cost ? ` · $${t.cost.toFixed(4)}` : ""}</span></div>${body}${note}</div>`;
   if (t.pending && !tipPoll) tipPoll = setTimeout(() => { tipPoll = null; load(); }, 5000);
 }
 let tipPoll = null;

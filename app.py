@@ -115,6 +115,7 @@ from procmon import process_manager as pm
 from procmon import usage_tracker
 from procmon.auth import check_password, login_required
 from procmon import ahia_id_client
+from procmon import ahia_models
 from procmon.db import get_session, init_db
 from procmon.models import Process, ProcessEvent, Project, UsageSample
 
@@ -359,6 +360,7 @@ def login():
         if ok:
             session["authenticated"] = True
             session.permanent = True
+            ahia_models.refresh_in_background()     # where the ahïa models link stands (never changes the AI choice)
             return redirect(url_for("dashboard"))
         return render_template("login.html", error=error, bare=True,
                                username=request.form.get("username", "")), 401
@@ -926,6 +928,21 @@ def api_ai_history():
     last read is over 15 minutes old, so the page answers at once from what's on record."""
     ai_history.refresh_in_background(force=request.args.get("rescan") == "1")
     return jsonify(ai_history.report())
+
+
+@app.route("/api/ai/ahia", methods=["GET", "POST"])
+@login_required
+def api_ai_ahia():
+    """The AI choice for procmon's own AI (the /claude tips): Haiku on the Anthropic API (the default) or the owner's
+    ahïa models (ahia_models.py). GET links / checks the link (?check=1 asks again now); POST {mode, model} chooses.
+    The key never leaves the server."""
+    if request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        try:
+            return jsonify(ahia_models.choose(body.get("mode"), body.get("model")))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+    return jsonify(ahia_models.refresh(force=request.args.get("check") == "1"))
 
 
 @app.route("/api/ai/lever", methods=["POST"])
