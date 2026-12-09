@@ -24,13 +24,14 @@ import html as _html
 import json
 import logging
 import os
+import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
-from procmon import ai_usage, emailer
+from procmon import ai_history, ai_usage, emailer
 from procmon.db import get_session
 
 logger = logging.getLogger(__name__)
@@ -405,7 +406,7 @@ def _section(title, span, a, c, days=None):
 CC_COLOR, APP_COLOR = "#2a78d6", "#eb6834"     # categorical slots 1 and 2 of the validated default palette
 
 
-def _day_chart(days):
+def _day_chart(days, label=lambda d: d.strftime("%a %b %-d")):
     """A stacked bar per day (Claude Code, then apps), drawn with table cells: email clients run no script and Gmail
     drops SVG, so plain HTML is what every client draws. The table under it carries the exact numbers."""
     rows = sorted(days)                                  # oldest first, top to bottom
@@ -435,11 +436,71 @@ def _day_chart(days):
         bar = (f'<table style="border-collapse:collapse;width:100%;table-layout:fixed;border-left:1px solid #bbb">'
                f'<tr>{cells}</tr></table>')
         out.append(f'<tr><td style="padding:3px 8px 3px 0;color:#555;white-space:nowrap;width:76px">'
-                   f'{d.strftime("%a %b %-d")}</td><td style="padding:3px 0">{bar}</td>'
+                   f'{label(d)}</td><td style="padding:3px 0">{bar}</td>'
                    f'<td style="padding:3px 0 3px 8px;color:#111;white-space:nowrap;text-align:right;width:64px">'
                    f'{_usd(ac + cc)}</td></tr>')
     out.append("</table>")
     return "".join(out)
+
+
+HISTORY_PROJECTS = 12
+
+
+def _history_section(h):
+    """All time, by month and by project (ai_history.report): (text lines, html parts)."""
+    months, projects, tot = h["months"], h["projects"], h["totals"]
+    if not months:
+        return [], []
+    this = h["this_month"]
+    first = months[0]["label"]
+
+    def change(m):
+        if m["change"] is None:
+            return ""
+        return f"{m['change'] * 100:+.0f}%" + (" on pace" if m["partial"] else "")
+
+    def pace(m):
+        return f"on pace for {_usd(m['pace'])}" if m["partial"] and m["pace"] else ""
+
+    t = ["ALL TIME, BY MONTH", f"Since {first} · Claude Code at API rates; app tracking began Nov 5", "",
+         f"All time: apps {_usd(tot['apps'])} + Claude Code ~{_usd(tot['cc'])} = {_usd(tot['apps'] + tot['cc'])}", ""]
+    for m in reversed(months):
+        t.append(f"  {m['label']:<9} {_usd(m['total']):>10}   apps {_usd(m['apps']):>8}   Claude Code ~{_usd(m['cc']):>10}"
+                 f"   {pace(m)}{' · ' if pace(m) and change(m) else ''}{change(m)}".rstrip())
+    t += ["", "By project (all time)"]
+    for p in projects[:HISTORY_PROJECTS]:
+        t.append(f"  {p['name']:<20} {_usd(p['total']):>10}   this month {_usd(p['this_month']):>9}   "
+                 f"apps {_usd(p['apps_total'])} · Claude Code ~{_usd(p['cc_total'])}")
+
+    e = _html.escape
+    th = 'style="text-align:left;padding:4px 10px 4px 0;color:#666;font-weight:600;border-bottom:1px solid #ddd"'
+    td = 'style="padding:4px 10px 4px 0;border-bottom:1px solid #f0f0f0"'
+    tdr = 'style="padding:4px 10px 4px 0;border-bottom:1px solid #f0f0f0;text-align:right;white-space:nowrap"'
+
+    def table(head, rows, right):
+        hh = "".join(f"<th {th}>{e(x)}</th>" for x in head)
+        b = "".join("<tr>" + "".join(f"<td {tdr if i in right else td}>{e(str(x))}</td>" for i, x in enumerate(r))
+                    + "</tr>" for r in rows)
+        return f'<table style="border-collapse:collapse;font-size:14px;margin:6px 0 18px">{"<tr>" + hh + "</tr>"}{b}</table>'
+
+    chart_rows = [(m["month"], (m["apps"], m["cc"])) for m in months]       # "2026-08" keys sort oldest first
+    labels = {m["month"]: m["label"] + (" *" if m["partial"] else "") for m in months}
+    parts = [f"<h2 style='margin:18px 0 2px'>All time, by month</h2>",
+             f'<p style="color:#666;margin:0 0 10px">Since {e(first)} · Claude Code at API rates; app tracking began '
+             'Nov 5</p>',
+             f'<div style="font-size:26px;font-weight:700">{_usd(tot["apps"] + tot["cc"])}</div>'
+             f'<div style="color:#666;font-size:13px;margin-bottom:8px">all time · apps {_usd(tot["apps"])} + Claude Code '
+             f'~{_usd(tot["cc"])}</div>',
+             _day_chart(chart_rows, label=labels.get),
+             '<div style="color:#888;font-size:12px;margin:-4px 0 10px">* this month so far</div>',
+             table(["Month", "Total", "Apps", "Claude Code", "vs month before"],
+                   [[m["label"], _usd(m["total"]), _usd(m["apps"]), "~" + _usd(m["cc"]),
+                     " · ".join(x for x in (pace(m), change(m)) if x)] for m in reversed(months)], right=(1, 2, 3)),
+             "<h3 style='margin:8px 0 0'>By project</h3>",
+             table(["Project", "All time", "This month", "Apps", "Claude Code"],
+                   [[p["name"], _usd(p["total"]), _usd(p["this_month"]), _usd(p["apps_total"]),
+                     "~" + _usd(p["cc_total"])] for p in projects[:HISTORY_PROJECTS]], right=(1, 2, 3, 4))]
+    return t, parts
 
 
 def window(now: datetime | None = None):
@@ -474,35 +535,60 @@ def build(now: datetime | None = None):
                       a_wk, c_wk, days=week_days)
     t2, h2 = _section(f"{month_name} so far", f"{month.strftime('%b %-d')} to {end.strftime('%b %-d')}, {clock} ET"
                       " (app tracking began Nov 5)", a_mon, c_mon, days=days)
+    try:                                    # all time, by month and project: a failure here never costs the email
+        if now is None:
+            ai_history.scan()
+        th, hh = _history_section(ai_history.report(end))
+    except Exception:
+        logger.exception("AI recap: history section failed")
+        th, hh = [], []
     foot = ("Claude Code is covered by the subscription; only use past the plan is billed, as extra usage. "
             "Its figures are what the same tokens would cost at API list rates.")
     url = os.environ.get("PROCMON_BASE_URL", "http://127.0.0.1:8600").rstrip("/") + "/ai"
-    body = "\n".join(t1 + ["", ""] + tw + ["", ""] + t2 + ["", foot, f"Levers and live numbers: {url}"])
+    body = "\n".join(t1 + ["", ""] + tw + ["", ""] + t2 + (["", ""] + th if th else [])
+                     + ["", foot, f"Levers and live numbers: {url}"])
     html = ('<div style="font-family:-apple-system,Segoe UI,sans-serif;color:#111;max-width:680px">' + "".join(h1)
             + '<hr style="border:0;border-top:1px solid #ddd;margin:22px 0 6px">' + "".join(hw)
             + '<hr style="border:0;border-top:1px solid #ddd;margin:22px 0 6px">' + "".join(h2)
+            + ('<hr style="border:0;border-top:1px solid #ddd;margin:22px 0 6px">' + "".join(hh) if hh else "")
             + f'<p style="color:#666;font-size:13px">{_html.escape(foot)} <a href="{_html.escape(url)}">Levers and '
               'live numbers</a></p></div>')
     return subject, body, html
 
 
 
-def send_daily():
-    """The 5 PM job. Never raises: a failed recap is logged, not a scheduler crash."""
+RETRY_WAITS = (60, 300, 900)       # seconds between tries: a mail server that drops one login usually takes the next
+
+
+def send_daily(now: datetime | None = None):
+    """The 5 PM job. Never raises: a failed recap is logged, not a scheduler crash. The report is built once and the send
+    is tried up to four times over about 20 minutes -- on 11/28 the SMTP server closed the connection at login once and
+    that day's recap was simply lost."""
     if not emailer.PROCMON_NOTIFY_EMAIL:
         logger.info("AI recap skipped: PROCMON_NOTIFY_EMAIL is not set")
         return
     try:
-        subject, body, html = build()
-        emailer.send_email(emailer.PROCMON_NOTIFY_EMAIL, subject, body, html=html)
-        logger.info("AI recap sent: %s", subject)
+        subject, body, html = build(now)
     except Exception:
-        logger.exception("AI recap failed")
+        logger.exception("AI recap failed to build")
+        return
+    for attempt in range(len(RETRY_WAITS) + 1):
+        try:
+            emailer.send_email(emailer.PROCMON_NOTIFY_EMAIL, subject, body, html=html)
+            logger.info("AI recap sent%s: %s", f" (try {attempt + 1})" if attempt else "", subject)
+            return
+        except Exception as e:  # noqa: BLE001
+            if attempt == len(RETRY_WAITS):
+                logger.exception("AI recap failed after %d tries", attempt + 1)
+                return
+            logger.warning("AI recap send failed (try %d: %s); retrying in %ds", attempt + 1, e, RETRY_WAITS[attempt])
+            time.sleep(RETRY_WAITS[attempt])
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="procmon's daily AI usage recap")
     ap.add_argument("--send", action="store_true", help="email it now instead of printing it")
+    ap.add_argument("--date", help="YYYY-MM-DD: the recap as it stood at 5 PM ET that day (to resend a missed one)")
     a = ap.parse_args()
     try:                # run by hand: the same settings the procmon service reads
         from dotenv import load_dotenv
@@ -510,9 +596,10 @@ if __name__ == "__main__":
         emailer.PROCMON_NOTIFY_EMAIL = os.environ.get("PROCMON_NOTIFY_EMAIL", "")
     except ImportError:
         pass
+    at = datetime.strptime(a.date, "%Y-%m-%d").replace(hour=SEND_HOUR, tzinfo=ET) if a.date else None
     if a.send:
         logging.basicConfig(level=logging.INFO)
-        send_daily()
+        send_daily(at)
     else:
-        subj, text_body, _ = build()
+        subj, text_body, _ = build(at)
         print(subj, "\n", text_body, sep="")

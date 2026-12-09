@@ -16,9 +16,14 @@
     <p class="muted small" style="text-align:center; margin:0 0 20px">{{ machine.name }} · {{ machine.role }}</p>
     {% if error %}<div class="err">{{ error }}</div>{% endif %}
     <form method="post">
+      <div class="field"><label for="username">Username</label>
+        <input type="text" id="username" name="username" value="{{ username }}" {% if not username %}autofocus{% endif %} autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
       <div class="field"><label for="password">Password</label>
-        <input type="password" id="password" name="password" autofocus autocomplete="current-password" required></div>
+        <input type="password" id="password" name="password" {% if username %}autofocus{% endif %} autocomplete="current-password" required></div>
+      <div class="field"><label for="pin">PIN</label>
+        <input type="password" id="pin" name="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code"></div>
       <button class="primary block" type="submit">Log in</button>
+      <p class="muted small" style="text-align:center; margin:14px 0 0">Sign in with your ahïa ID.</p>
     </form>
   </div>
 </div>

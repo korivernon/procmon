@@ -103,6 +103,7 @@ from flask import Flask, jsonify, redirect, render_template, request, send_from_
 from sqlalchemy import func, text
 
 from procmon import ai_env
+from procmon import ai_history
 from procmon import ai_recap
 from procmon import ai_usage
 from procmon import claude_usage
@@ -113,6 +114,7 @@ from procmon import photon_client
 from procmon import process_manager as pm
 from procmon import usage_tracker
 from procmon.auth import check_password, login_required
+from procmon import ahia_id_client
 from procmon.db import get_session, init_db
 from procmon.models import Process, ProcessEvent, Project, UsageSample
 
@@ -326,15 +328,41 @@ def service_worker():
 # Auth
 # ---------------------------------------------------------------------------
 
+def _login_check(username: str, password: str, pin: str) -> tuple:
+    """(ok, error). ahïa ID first (asked 12/09: "procmon should use ahia ID to login"): only its superuser, the owner,
+    gets in, since procmon can run shell commands here. An ahïa ID refusal is final. If ahïa ID is down or not
+    configured, the old PROCMON_PASSWORD check still opens it (procmon supervises ahïa ID, so it can't depend on it)."""
+    try:
+        r = ahia_id_client.verify(username, password, pin or None)
+    except ahia_id_client.Unreachable as e:
+        logger.warning("login: ahïa ID unreachable (%s); using the procmon password", e)
+        r = None
+    if r is not None and r.ok:
+        owner = os.environ.get("PROCMON_OWNER", "soccermomkori").strip().lower()
+        if ahia_id_client.is_superuser(r) or ((r.user or {}).get("username") or "").lower() == owner:
+            return True, None
+        return False, "procmon is for the owner only."
+    if r is not None and r.error:
+        return False, r.error
+    if r is not None and r.not_member:
+        return False, "Incorrect username, password or PIN."
+    if check_password(password):
+        return True, None
+    return False, "Incorrect password."
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        if check_password(request.form.get("password", "")):
+        ok, error = _login_check(request.form.get("username", "").strip(), request.form.get("password", ""),
+                                 request.form.get("pin", "").strip())
+        if ok:
             session["authenticated"] = True
             session.permanent = True
             return redirect(url_for("dashboard"))
-        return render_template("login.html", error="Incorrect password.", bare=True)
-    return render_template("login.html", error=None, bare=True)
+        return render_template("login.html", error=error, bare=True,
+                               username=request.form.get("username", "")), 401
+    return render_template("login.html", error=None, bare=True, username="")
 
 
 @app.route("/logout", methods=["POST"])
@@ -860,6 +888,45 @@ def api_ai_recap():
         return jsonify(dict(_recap))
 
 
+# Emailing the recap on demand (asked 12/08: "generate an email on demand of a recap instead of having to wait till
+# 5 PM"): the same report as the 5 PM one, built fresh and sent once, in the background (a build takes ~1 minute).
+_recap_send = {"sending": False, "sent_at": None, "subject": None, "error": None}
+
+
+def _send_recap_now():
+    try:
+        if not emailer.PROCMON_NOTIFY_EMAIL:
+            raise RuntimeError("PROCMON_NOTIFY_EMAIL is not set in procmon's .env")
+        subject, body, html = ai_recap.build()
+        emailer.send_email(emailer.PROCMON_NOTIFY_EMAIL, subject, body, html=html)
+        update = {"sent_at": datetime.now(timezone.utc).isoformat(), "subject": subject, "error": None}
+        logger.info("AI recap sent on demand: %s", subject)
+    except Exception as exc:
+        logger.exception("AI recap on demand failed")
+        update = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    with _recap_lock:
+        _recap_send.update(update, sending=False)
+
+
+@app.route("/api/ai/recap/send", methods=["GET", "POST"])
+@login_required
+def api_ai_recap_send():
+    with _recap_lock:
+        if request.method == "POST" and not _recap_send["sending"]:
+            _recap_send.update(sending=True, error=None)
+            threading.Thread(target=_send_recap_now, daemon=True, name="ai-recap-send").start()
+        return jsonify(dict(_recap_send, to=emailer.PROCMON_NOTIFY_EMAIL or None))
+
+
+@app.route("/api/ai/history")
+@login_required
+def api_ai_history():
+    """All-time usage by month and by project (ai_history.py); the transcripts are re-read in the background when the
+    last read is over 15 minutes old, so the page answers at once from what's on record."""
+    ai_history.refresh_in_background(force=request.args.get("rescan") == "1")
+    return jsonify(ai_history.report())
+
+
 @app.route("/api/ai/lever", methods=["POST"])
 @login_required
 def api_ai_lever():
@@ -1355,6 +1422,10 @@ def create_app():
     # 5 still sends it within the next 3 hours rather than skipping the day.
     scheduler.add_job(ai_recap.send_daily, CronTrigger(hour=ai_recap.SEND_HOUR, minute=0, timezone=ai_recap.ET),
                       id="ai_recap", replace_existing=True, misfire_grace_time=3 * 3600, coalesce=True)
+    # All-time Claude Code history (ai_history.py): read every transcript hourly so each day is on record before
+    # Claude Code's own cleanup deletes old transcripts.
+    scheduler.add_job(ai_history.scan, "interval", hours=1, id="ai_history_scan", replace_existing=True,
+                      next_run_time=datetime.now(timezone.utc) + timedelta(minutes=2), coalesce=True, max_instances=1)
     scheduler.start()
     threading.Thread(target=_reconcile_loop, daemon=True).start()
     threading.Thread(target=usage_tracker.sample_loop, daemon=True).start()

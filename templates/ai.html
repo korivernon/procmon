@@ -34,6 +34,36 @@
   .skeleton { height: 14px; border-radius: 6px; background: linear-gradient(90deg, var(--track), var(--card-2), var(--track));
               background-size: 200% 100%; animation: shimmer 1.3s infinite; margin: 10px 0; }
   @keyframes shimmer { to { background-position: -200% 0; } }
+
+  /* History: Claude Code and apps stacked per month */
+  .hist { --cc: var(--accent); --ap: var(--amber); }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .months { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(44px, 1fr); gap: 10px; align-items: end;
+            height: 210px; padding-top: 22px; overflow-x: auto; }
+  .mcol { display: flex; flex-direction: column; align-items: center; height: 100%; justify-content: flex-end; min-width: 0; }
+  .mval { font-size: 0.72rem; font-variant-numeric: tabular-nums; color: var(--text); margin-bottom: 4px; white-space: nowrap; }
+  .mbar { width: 100%; max-width: 64px; position: relative; display: flex; flex-direction: column-reverse; }
+  .mbar .cc { background: var(--cc); border-radius: 0 0 4px 4px; }
+  .mbar .ap { background: var(--ap); border-bottom: 2px solid var(--card); }
+  .mbar > :last-child { border-top-left-radius: 4px; border-top-right-radius: 4px; }
+  .mbar .pace { position: absolute; left: 0; right: 0; bottom: 0; border: 1.5px dashed var(--faint); border-radius: 4px; }
+  .mlbl { font-size: 0.72rem; color: var(--muted); margin-top: 6px; white-space: nowrap; }
+  .htable { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  .htable th { text-align: left; color: var(--muted); font-weight: 600; font-size: 0.76rem; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--border); }
+  .htable td { padding: 8px 8px 8px 0; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+  .htable tr:last-child td { border-bottom: none; }
+  .htable .r { text-align: right; white-space: nowrap; }
+  .up { color: var(--red); } .down { color: var(--green); }
+  .spark { display: flex; gap: 2px; align-items: end; height: 22px; width: 90px; }
+  .spark i { flex: 1; background: var(--accent); border-radius: 1px; min-height: 1px; opacity: .85; }
+  .spark i.now { opacity: .45; }
+  @media (max-width: 760px) {
+    .htable .opt { display: none; }
+    .htable { font-size: 0.82rem; }
+    .htable td, .htable th { padding-right: 6px; }
+    .htable .share { max-width: 110px !important; }
+  }
 </style>
 {% endblock %}
 {% block body %}
@@ -59,6 +89,7 @@
 <div class="tabs">
   <div class="seg" role="tablist">
     <button type="button" data-tab="spend" class="on">Spend &amp; switches</button>
+    <button type="button" data-tab="history">History</button>
     <button type="button" data-tab="recap">Daily recap</button>
   </div>
   <div class="seg" id="windows">
@@ -73,11 +104,35 @@
   <div class="section stack" id="rows"></div>
 </div>
 
+<div id="tab-history" class="hist" hidden>
+  <div class="stats" id="h-totals"><div class="stat"><div class="skeleton" style="width:60%"></div><div class="skeleton" style="width:40%"></div></div></div>
+  <div class="section">
+    <h2>By month</h2>
+    <div class="card">
+      <div class="legend"><span><i style="background:var(--cc)"></i>Claude Code (at API rates)</span><span><i style="background:var(--ap)"></i>Apps</span><span id="h-pace-key" hidden><i style="border:1.5px dashed var(--faint)"></i>this month on pace</span></div>
+      <div class="months" id="h-chart"></div>
+    </div>
+    <div class="card" style="margin-top:12px; overflow-x:auto"><table class="htable" id="h-months"></table></div>
+  </div>
+  <div class="section">
+    <div class="row" style="justify-content:space-between; margin-bottom:10px">
+      <h2 style="margin:0; font-size:0.78rem; text-transform:uppercase; letter-spacing:.07em; color:var(--muted); font-weight:650">By project</h2>
+      <div class="seg" id="h-sort"><button type="button" data-sort="total" class="on">All time</button><button type="button" data-sort="this_month">This month</button></div>
+    </div>
+    <div class="card" style="overflow-x:auto"><table class="htable" id="h-projects"></table></div>
+  </div>
+  <p class="tiny muted" id="h-meta" style="margin-top:14px"></p>
+</div>
+
 <div id="tab-recap" hidden>
   <div class="recap-bar">
-    <div class="small muted" id="recap-meta">The 5 PM email, built on demand: today, the last 7 days and the month so far.</div>
-    <button type="button" class="sm" id="recap-rebuild">Rebuild now</button>
+    <div class="small muted" id="recap-meta">The 5 PM email, built on demand: today, the last 7 days, the month so far and all time by month.</div>
+    <div class="row">
+      <button type="button" class="sm" id="recap-rebuild">Rebuild now</button>
+      <button type="button" class="sm primary" id="recap-send">Email it to me</button>
+    </div>
   </div>
+  <div class="small muted" id="recap-send-meta" style="margin:-4px 0 12px" hidden></div>
   <div id="recap-body"><div class="card"><div class="skeleton"></div><div class="skeleton" style="width:70%"></div><div class="skeleton" style="width:85%"></div>
     <p class="muted small" style="margin:10px 0 0">Building the recap: it reads every transcript, so the first one takes about a minute.</p></div></div>
 </div>
@@ -223,16 +278,125 @@ async function loadRecap(rebuild) {
 }
 document.getElementById("recap-rebuild").addEventListener("click", () => loadRecap(true));
 
+// ---- Email the recap now ----
+let sendTimer = null;
+async function recapSend(start) {
+  clearTimeout(sendTimer);
+  const btn = document.getElementById("recap-send"), meta = document.getElementById("recap-send-meta");
+  try {
+    const res = await fetch("{{ url_for('api_ai_recap_send') }}", {method: start ? "POST" : "GET"});
+    const r = await res.json();
+    btn.disabled = r.sending;
+    btn.textContent = r.sending ? "Sending…" : "Email it to me";
+    if (r.sending) {
+      meta.hidden = false;
+      meta.textContent = `Building a fresh recap and emailing it${r.to ? ` to ${r.to}` : ""}. This takes about a minute.`;
+      sendTimer = setTimeout(() => recapSend(false), 3000);
+    } else if (r.error && (start || meta.dataset.waiting)) {
+      meta.hidden = false; meta.textContent = `Couldn't send it: ${r.error}`;
+      pm.toast("The recap email didn't go out", true);
+    } else if (r.sent_at && meta.dataset.waiting) {
+      meta.hidden = false;
+      meta.textContent = `Sent at ${new Date(r.sent_at).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}${r.to ? ` to ${r.to}` : ""}.`;
+      pm.toast("Recap emailed");
+    }
+    meta.dataset.waiting = r.sending ? "1" : "";
+  } catch (e) { sendTimer = setTimeout(() => recapSend(false), 5000); }
+}
+document.getElementById("recap-send").addEventListener("click", () => recapSend(true));
+
+// ---- History: all time, by month and project ----
+let hist = null, histTimer = null, histSort = "total", histAll = false;
+const HIST_TOP = 15;
+const usd = x => x >= 1000 ? `$${Math.round(x).toLocaleString("en-US")}` : x >= 1 ? `$${x.toFixed(2)}` : x > 0 ? `$${x.toFixed(3)}` : "$0";
+const pct = c => c == null ? "" : `<span class="${c > 0.05 ? "up" : c < -0.05 ? "down" : "muted"}">${c > 0 ? "+" : ""}${Math.round(c * 100)}%</span>`;
+
+function renderHistory() {
+  const h = hist; if (!h) return;
+  const ms = h.months, t = h.totals, cur = ms.find(m => m.partial);
+  const prev = ms.length > 1 ? ms[ms.length - (cur ? 2 : 1)] : null;
+  document.getElementById("h-totals").innerHTML = `
+    <div class="stat"><div class="v">${usd(t.apps + t.cc)}</div><div class="k">all time${ms.length ? `, since ${esc(ms[0].label)}` : ""}</div></div>
+    <div class="stat"><div class="v">~${usd(t.cc)}</div><div class="k">Claude Code at API rates · ${t.cc_responses.toLocaleString()} replies</div></div>
+    <div class="stat"><div class="v">${usd(t.apps)}</div><div class="k">apps · ${t.apps_calls.toLocaleString()} calls since ${h.since.apps ? new Date(h.since.apps + "T12:00").toLocaleDateString([], {month: "short", day: "numeric"}) : "--"}</div></div>
+    <div class="stat"><div class="v">${cur ? usd(cur.total) : "$0"}</div><div class="k">this month${cur && cur.pace ? ` · on pace for ${usd(cur.pace)}` : ""}${cur && cur.change != null ? ` · ${pct(cur.change)} vs ${esc(prev.label.split(" ")[0])}` : ""}</div></div>`;
+
+  const top = Math.max(1e-9, ...ms.map(m => Math.max(m.total, m.pace || 0)));
+  document.getElementById("h-pace-key").hidden = !(cur && cur.pace);
+  document.getElementById("h-chart").innerHTML = ms.map(m => {
+    const tip = `${m.label}${m.partial ? " (so far)" : ""}: ${usd(m.total)} · Claude Code ~${usd(m.cc)} · apps ${usd(m.apps)}${m.pace ? ` · on pace for ${usd(m.pace)}` : ""}`;
+    return `<div class="mcol" title="${esc(tip)}">
+      <div class="mval">${usd(m.total)}</div>
+      <div class="mbar" style="height:${m.total / top * 100}%">
+        <div class="cc" style="height:${m.total ? m.cc / m.total * 100 : 0}%"></div>
+        ${m.apps / top >= 0.004 ? `<div class="ap" style="height:max(3px, ${m.apps / m.total * 100}%)"></div>` : ""}
+        ${m.pace && m.pace > m.total ? `<div class="pace" style="height:${m.pace / m.total * 100}%"></div>` : ""}
+      </div>
+      <div class="mlbl">${esc(m.label.replace(" 20", " '"))}</div></div>`;
+  }).join("") || `<div class="empty">No usage recorded yet.</div>`;
+
+  document.getElementById("h-months").innerHTML = `<tr><th>Month</th><th class="r">Total</th><th class="r">Claude Code</th><th class="r">Apps</th><th class="r opt">Replies · calls</th><th class="r">vs month before</th></tr>` +
+    [...ms].reverse().map(m => `<tr><td>${esc(m.label)}${m.partial ? ` <span class="tiny muted">so far</span>` : ""}</td>
+      <td class="r"><b>${usd(m.total)}</b>${m.pace ? `<div class="tiny muted">on pace ${usd(m.pace)}</div>` : ""}</td>
+      <td class="r">~${usd(m.cc)}</td><td class="r">${usd(m.apps)}</td>
+      <td class="r opt muted">${m.cc_responses.toLocaleString()} · ${m.apps_calls.toLocaleString()}</td>
+      <td class="r">${pct(m.change)}${m.partial && m.change != null ? `<div class="tiny muted">on pace</div>` : ""}</td></tr>`).join("");
+
+  const keys = ms.map(m => m.month);
+  const ps = [...h.projects].sort((a, b) => b[histSort] - a[histSort] || b.total - a.total);
+  const pmax = Math.max(1e-9, ...ps.map(p => p[histSort]));
+  document.getElementById("h-projects").innerHTML = `<tr><th>Project</th><th class="opt">By month</th><th class="r">${histSort === "total" ? "All time" : "This month"}</th><th class="r">${histSort === "total" ? "This month" : "All time"}</th><th class="r opt">Claude Code</th><th class="r opt">Apps</th></tr>` +
+    ps.filter(p => p[histSort] >= 0.005).slice(0, histAll ? undefined : HIST_TOP).map(p => {
+      const vals = keys.map(k => (p.cc[k] || 0) + (p.apps[k] || 0)), vmax = Math.max(1e-9, ...vals);
+      const spark = vals.map((v, i) => `<i class="${keys[i] === h.this_month ? "now" : ""}" style="height:${Math.max(v / vmax * 100, v ? 6 : 0)}%" title="${esc(ms[i].label)}: ${usd(v)}"></i>`).join("");
+      const other = histSort === "total" ? p.this_month : p.total;
+      return `<tr><td><b>${esc(p.name)}</b><div class="share" style="max-width:180px"><i style="width:${p[histSort] / pmax * 100}%"></i></div></td>
+        <td class="opt"><div class="spark">${spark}</div></td>
+        <td class="r"><b>${usd(p[histSort])}</b></td><td class="r muted">${usd(other)}</td>
+        <td class="r opt">~${usd(p.cc_total)}<div class="tiny muted">${p.cc_responses.toLocaleString()} replies</div></td>
+        <td class="r opt">${usd(p.apps_total)}<div class="tiny muted">${p.apps_calls.toLocaleString()} calls</div></td></tr>`;
+    }).join("");
+  const shown = ps.filter(p => p[histSort] >= 0.005).length;
+  if (shown > HIST_TOP) document.getElementById("h-projects").insertAdjacentHTML("beforeend",
+    `<tr><td colspan="6"><a href="#" id="h-more">${histAll ? "Show top " + HIST_TOP : `Show all ${shown}`}</a></td></tr>`);
+  const more = document.getElementById("h-more");
+  if (more) more.addEventListener("click", ev => { ev.preventDefault(); histAll = !histAll; renderHistory(); });
+
+  const sc = h.scan;
+  document.getElementById("h-meta").innerHTML = `Claude Code is covered by the plan; its figures are what the same tokens would cost at API list rates, and each reply counts toward the app whose files it worked on. App tracking began ${h.since.apps ? esc(h.since.apps) : "--"}. `
+    + (sc.scanning ? "Reading transcripts…" : sc.scanned_at ? `Transcripts read ${new Date(sc.scanned_at).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}. ` : "")
+    + (sc.error ? `<span class="up">Last read failed: ${esc(sc.error)}</span> ` : "")
+    + (sc.scanning ? "" : `<a href="#" id="h-rescan">Re-read now</a>`);
+  const rs = document.getElementById("h-rescan");
+  if (rs) rs.addEventListener("click", ev => { ev.preventDefault(); loadHistory(true); });
+}
+
+async function loadHistory(rescan) {
+  clearTimeout(histTimer);
+  try {
+    const res = await fetch("{{ url_for('api_ai_history') }}" + (rescan ? "?rescan=1" : ""));
+    if (res.ok) { hist = await res.json(); renderHistory(); }
+    if (rescan || (hist && hist.scan.scanning)) histTimer = setTimeout(() => loadHistory(false), 3000);
+  } catch (e) { histTimer = setTimeout(() => loadHistory(false), 5000); }
+}
+document.querySelectorAll("#h-sort button").forEach(b => b.addEventListener("click", () => {
+  histSort = b.dataset.sort;
+  document.querySelectorAll("#h-sort button").forEach(x => x.classList.toggle("on", x === b));
+  renderHistory();
+}));
+
 function showTab(name) {
   document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
   document.getElementById("tab-spend").hidden = name !== "spend";
+  document.getElementById("tab-history").hidden = name !== "history";
   document.getElementById("tab-recap").hidden = name !== "recap";
   document.getElementById("windows").hidden = name !== "spend";
-  if (name === "recap" && !recapAt) loadRecap(false);
-  history.replaceState(null, "", name === "recap" ? "#recap" : location.pathname);
+  if (name === "recap" && !recapAt) { loadRecap(false); recapSend(false); }
+  if (name === "history" && !hist) loadHistory(false);
+  history.replaceState(null, "", name === "spend" ? location.pathname : "#" + name);
 }
 document.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
-showTab(location.hash === "#recap" ? "recap" : "spend");
+showTab(["#recap", "#history"].includes(location.hash) ? location.hash.slice(1) : "spend");
 
 load();
 setInterval(load, 15000);
