@@ -81,8 +81,7 @@
   .share i { display: block; height: 100%; background: var(--accent); }
 
   /* procmon's own AI */
-  .own .seg { width: 100%; }
-  .own .seg button { flex: 1; }
+  .own select.provider { width: 100%; max-width: none; }
   .own select { flex: 1; min-width: 0; max-width: 320px; }
   .own details { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px; }
   .own summary { cursor: pointer; font-size: 0.84rem; color: var(--muted); }
@@ -170,10 +169,11 @@
     <h2>procmon's own AI</h2>
     <div class="card own" id="ahia-card">
       <div class="card-h"><span class="small muted">Used for the "ideas for the rest of your window" tips</span><span class="chip" id="ahia-chip">…</span></div>
-      <div class="seg" id="ahia-mode" role="radiogroup" aria-label="AI for procmon's own work">
-        <button type="button" data-mode="anthropic" class="on">Claude Haiku</button>
-        <button type="button" data-mode="ahia">ahïa (your server)</button>
-      </div>
+      <label class="small muted" for="ahia-mode" style="display:block; margin-bottom:6px">AI for procmon's own work</label>
+      <select id="ahia-mode" class="provider">
+        <option value="anthropic">Claude Haiku (Anthropic API)</option>
+        <option value="ahia">ahïa — your models (on your server)</option>
+      </select>
       <div class="small" id="ahia-status" style="margin-top:12px">Checking ahïa…</div>
       <div class="row" style="margin-top:10px">
         <select id="ahia-model" aria-label="ahïa model" disabled><option value="default">Default model</option></select>
@@ -513,10 +513,11 @@ const AHIA_STATUS = {
 };
 function renderAhia() {
   const a = ahia; if (!a) return;
-  document.querySelectorAll("#ahia-mode button").forEach(b => {
-    b.classList.toggle("on", b.dataset.mode === a.mode);
-    b.disabled = b.dataset.mode === "ahia" && !a.linked;
-  });
+  const mode = document.getElementById("ahia-mode");
+  mode.value = a.mode;
+  const ahiaOpt = mode.querySelector('option[value="ahia"]');
+  ahiaOpt.disabled = !a.linked;
+  ahiaOpt.textContent = "ahïa — your models (on your server)" + (a.linked ? "" : " · not linked");
   let st = esc(AHIA_STATUS[a.status] || a.status);
   if (a.message && a.status !== "allowed") st += ` <span class="muted">(${esc(a.message)})</span>`;
   else if (a.message) st += ` <span class="muted">Last check: ${esc(a.message)}</span>`;
@@ -554,9 +555,9 @@ async function loadAhia(check) {
 async function chooseAhia(body) {
   const res = await fetch("{{ url_for('api_ai_ahia') }}", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const d = await res.json();
-  if (res.ok) { ahia = d; renderAhia(); } else alert(d.error || "Couldn't save that.");
+  if (res.ok) { ahia = d; renderAhia(); } else { alert(d.error || "Couldn't save that."); renderAhia(); }
 }
-document.querySelectorAll("#ahia-mode button").forEach(b => b.addEventListener("click", () => chooseAhia({mode: b.dataset.mode})));
+document.getElementById("ahia-mode").addEventListener("change", e => chooseAhia({mode: e.target.value}));
 document.getElementById("ahia-model").addEventListener("change", e => chooseAhia({model: e.target.value}));
 document.getElementById("ahia-check").addEventListener("click", () => loadAhia(true));
 loadAhia(false);
