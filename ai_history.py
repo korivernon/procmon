@@ -316,6 +316,150 @@ def report(now=None):
     }
 
 
+
+# ---- the holistic view: Claude Code at API rates + apps, any range, by day / project / model -------------------------
+# Asked 12/10: "add on my usage by API rates as reported in the email ... a holistic view of my usage, and I wanna be
+# able to view it historically and by project". 7/30/90 days go by day; "all" goes by month.
+
+RANGES = {"7d": 7, "30d": 30, "90d": 90, "all": None}
+
+
+def _app_days(db, since):
+    """[(day, project, model, cost, calls, unpriced)] for app calls (not blocked) on or after `since` (ET days)."""
+    rows = db.execute(text("""
+        SELECT ((c.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/New_York')::date AS day,
+               p.name AS project, COALESCE(c.model, '') AS model,
+               count(*) AS calls, count(c.cost) AS priced, sum(c.cost) AS cost,
+               sum(c.input_tokens) AS inp, sum(c.output_tokens) AS outp, sum(c.cache_write_tokens) AS cw,
+               sum(c.cache_read_tokens) AS cr, sum(c.web_searches) AS ws
+        FROM procmon.ai_calls c JOIN procmon.projects p ON p.id = c.project_id
+        WHERE c.status <> 'blocked' AND (CAST(:s AS date) IS NULL OR c.created_at >= CAST(:s AS date) - interval '1 day')
+        GROUP BY 1, 2, 3
+    """), {"s": since}).mappings().all()
+    out = []
+    for r in rows:
+        if since and r["day"] < since:
+            continue
+        calls, priced = int(r["calls"]), int(r["priced"])
+        if priced == calls:
+            cost, unpriced = float(r["cost"] or 0), 0
+        else:
+            redo = ai_usage.cost_of(r["model"], *(int(r[k] or 0) for k in ("inp", "outp", "cw", "cr", "ws")))
+            cost, unpriced = (0.0, calls) if redo is None else (redo, 0)
+        out.append((r["day"], r["project"], r["model"], cost, calls, unpriced))
+    return out
+
+
+def _model_label(m):
+    m = (m or "").removeprefix("claude-")
+    return m or "unknown"
+
+
+def overview(rng="30d", now=None):
+    """Totals, a stacked series, projects and models for one range, plus the range before it for the change."""
+    now = now or datetime.now(ET)
+    today = now.date()
+    days = RANGES.get(rng, 30)
+    start = today - timedelta(days=days - 1) if days else None
+    prev_start = start - timedelta(days=days) if days else None
+    with get_session() as db:
+        _ensure_table(db)
+        names = folder_names(db)
+        apps = _app_days(db, prev_start)
+        cc = db.execute(text("""
+            SELECT day, project, model, cost, responses, unpriced FROM procmon.claude_code_daily
+            WHERE CAST(:s AS date) IS NULL OR day >= CAST(:s AS date)
+        """), {"s": prev_start}).mappings().all()
+
+    def bucket(d):
+        return d.isoformat() if days else d.strftime("%Y-%m")
+
+    series = defaultdict(lambda: {"cc": 0.0, "apps": 0.0, "cc_responses": 0, "apps_calls": 0})
+    projects = defaultdict(lambda: {"cc": 0.0, "apps": 0.0, "cc_responses": 0, "apps_calls": 0,
+                                    "series": defaultdict(float)})
+    models = defaultdict(lambda: {"cost": 0.0, "count": 0, "kind": ""})
+    cur = {"cc": 0.0, "apps": 0.0, "cc_responses": 0, "apps_calls": 0, "unpriced": 0}
+    prev = {"cc": 0.0, "apps": 0.0}
+    today_t = {"cc": 0.0, "apps": 0.0}
+    first = None
+
+    earliest = None
+
+    def add(day, project, model, kind, cost, n, unpriced):
+        nonlocal first, earliest
+        earliest = min(earliest, day) if earliest else day
+        if days and day < start:
+            prev[kind] += cost
+            return
+        first = min(first, day) if first else day
+        cur[kind] += cost
+        cur["unpriced"] += unpriced
+        cnt = "cc_responses" if kind == "cc" else "apps_calls"
+        cur[cnt] += n
+        b = series[bucket(day)]
+        b[kind] += cost
+        b[cnt] += n
+        p = projects[project]
+        p[kind] += cost
+        p[cnt] += n
+        p["series"][bucket(day)] += cost
+        m = models[(_model_label(model), kind)]
+        m["cost"] += cost
+        m["count"] += n
+        if day == today:
+            today_t[kind] += cost
+
+    for day, project, model, cost, calls, unpriced in apps:
+        add(day, project, model, "apps", cost, calls, unpriced)
+    for r in cc:
+        add(r["day"], names.get(r["project"], r["project"]), r["model"], "cc", float(r["cost"] or 0),
+            int(r["responses"] or 0), int(r["unpriced"] or 0))
+
+    # every bucket in the range, empty ones too, so the chart's spacing is time
+    if days:
+        keys = [(start + timedelta(days=i)).isoformat() for i in range(days)]
+    else:
+        keys, m = [], (first or today).replace(day=1)
+        while m <= today:
+            keys.append(m.strftime("%Y-%m"))
+            m = (m + timedelta(days=32)).replace(day=1)
+    out_series = []
+    for k in keys:
+        b = series[k]
+        if days:
+            d = date.fromisoformat(k)
+            label, partial = d.strftime("%a %b %-d"), d == today
+        else:
+            label, partial = datetime.strptime(k, "%Y-%m").strftime("%b %Y"), k == today.strftime("%Y-%m")
+        out_series.append({"key": k, "label": label, "partial": partial, **b, "total": b["cc"] + b["apps"]})
+    if not days and out_series and out_series[-1]["partial"]:
+        dim = ((today.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)).day
+        out_series[-1]["pace"] = out_series[-1]["total"] / today.day * dim
+
+    total = cur["cc"] + cur["apps"]
+    prev_total = prev["cc"] + prev["apps"]
+    span = days or max(1, (today - (first or today)).days + 1)
+    busiest = sorted((s for s in out_series if s["total"] > 0), key=lambda s: -s["total"])[:3] if days else []
+    plist = [{"name": n, "cc": p["cc"], "apps": p["apps"], "total": p["cc"] + p["apps"],
+              "cc_responses": p["cc_responses"], "apps_calls": p["apps_calls"],
+              "series": [round(p["series"].get(k, 0.0), 4) for k in keys]}
+             for n, p in projects.items() if p["cc"] + p["apps"] > 0 or p["apps_calls"]]
+    plist.sort(key=lambda p: -p["total"])
+    mlist = [{"model": m, "kind": kind, "cost": v["cost"], "count": v["count"]} for (m, kind), v in models.items()]
+    mlist.sort(key=lambda m: -m["cost"])
+    with _lock:
+        st = dict(_state)
+    return {
+        "range": rng if rng in RANGES else "30d", "by": "day" if days else "month",
+        "start": (start or first or today).isoformat(), "end": today.isoformat(),
+        "totals": {**cur, "total": total, "per_day": total / span, "days": span,
+                   "change": (total / prev_total - 1) if days and prev_total and earliest and earliest <= prev_start else None, "prev_total": prev_total},
+        "today": {**today_t, "total": today_t["cc"] + today_t["apps"]},
+        "series": out_series, "busiest": busiest, "projects": plist, "models": mlist,
+        "scan": {"scanned_at": st["scanned_at"].isoformat() if st["scanned_at"] else None,
+                 "scanning": st["scanning"], "error": st["error"]},
+    }
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     print("replies read:", scan())

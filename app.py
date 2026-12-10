@@ -930,6 +930,14 @@ def api_ai_history():
     return jsonify(ai_history.report())
 
 
+@app.route("/api/ai/overview")
+@login_required
+def api_ai_overview():
+    """Claude Code at API rates + apps for one range (7d / 30d / 90d / all): by day or month, project and model."""
+    ai_history.refresh_in_background(force=request.args.get("rescan") == "1")
+    return jsonify(ai_history.overview(request.args.get("range", "30d")))
+
+
 @app.route("/api/ai/ahia", methods=["GET", "POST"])
 @login_required
 def api_ai_ahia():

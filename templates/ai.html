@@ -13,19 +13,81 @@
   @media (max-width: 760px) { .limit-card { grid-template-columns: auto 1fr; } .limit-card .go { display: none; } }
 
   .tabs { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 22px 0 14px; }
+  .seg.scroll { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .seg.scroll::-webkit-scrollbar { display: none; }
+  .seg button { white-space: nowrap; }
+  .card-h h2 { margin: 0; }
+  .card-h .tiny { white-space: nowrap; }
+
+  /* Overview */
+  .ov { --cc: var(--accent); --ap: var(--amber); }
+  .stat .sub { font-size: 0.76rem; color: var(--muted); margin-top: 3px; }
+  .stat.hero { background: linear-gradient(135deg, var(--accent-soft), transparent 70%), var(--card); }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.76rem; color: var(--muted); }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .readout { font-size: 0.86rem; min-height: 2.6em; margin: 2px 0 10px; }
+  .readout b { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+  .dbars { display: flex; align-items: flex-end; gap: var(--gap, 3px); height: 170px; border-bottom: 1px solid var(--border); }
+  .dbar { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; cursor: pointer; position: relative; }
+  .dbar .stack { display: flex; flex-direction: column-reverse; border-radius: 3px 3px 0 0; overflow: hidden; min-height: 0; }
+  .dbar .cc { background: var(--cc); } .dbar .ap { background: var(--ap); }
+  .dbar.now .stack { opacity: .55; }
+  .dbar.sel .stack { outline: 2px solid var(--text); outline-offset: 1px; }
+  .dbar .pace { position: absolute; left: 0; right: 0; bottom: 0; border: 1.5px dashed var(--faint); border-radius: 3px; pointer-events: none; }
+  .dbar .val { font-size: 0.68rem; color: var(--muted); text-align: center; margin-bottom: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .xaxis { display: flex; justify-content: space-between; font-size: 0.7rem; color: var(--muted); margin-top: 6px; }
+  .xaxis.months { justify-content: space-around; }
+  .plist { display: flex; flex-direction: column; }
+  .prow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 11px 0; border-bottom: 1px solid var(--border); align-items: center; }
+  .prow:last-child { border-bottom: none; padding-bottom: 0; }
+  .prow:first-child { padding-top: 0; }
+  .prow .nm { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prow .amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; }
+  .prow .meta { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; font-size: 0.76rem; color: var(--muted); }
+  .sbar { flex: 1; height: 6px; border-radius: 6px; background: var(--track); overflow: hidden; display: flex; max-width: 260px; }
+  .sbar i { display: block; height: 100%; }
+  .sbar .cc { background: var(--cc); } .sbar .ap { background: var(--ap); }
+  .spark { display: flex; gap: 1px; align-items: flex-end; height: 18px; width: 72px; flex: none; }
+  .spark i { flex: 1; background: var(--accent); border-radius: 1px; min-height: 1px; opacity: .8; }
+  .kind { font-size: 0.68rem; padding: 1px 7px; border-radius: 999px; margin-left: 6px; font-weight: 600; vertical-align: 1px; }
+  .kind.cc { color: var(--accent); background: var(--accent-soft); } .kind.ap { color: var(--amber); background: var(--amber-soft); }
+  .linkbtn { background: none; border: none; color: var(--accent); padding: 10px 0 0; font-size: 0.85rem; cursor: pointer; }
+  .htable { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  .htable th { text-align: left; color: var(--muted); font-weight: 600; font-size: 0.74rem; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--border); }
+  .htable td { padding: 8px 8px 8px 0; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+  .htable tr:last-child td { border-bottom: none; }
+  .htable .r { text-align: right; white-space: nowrap; }
+  .up { color: var(--red); } .down { color: var(--green); }
+  .two { display: grid; gap: 12px; grid-template-columns: 1fr; }
+  @media (min-width: 900px) { .two { grid-template-columns: 3fr 2fr; } }
+  @media (max-width: 760px) { .htable .opt { display: none; } .htable { font-size: 0.82rem; } }
+
+  /* Apps & switches */
   .ai-row { display: flex; align-items: center; gap: 12px; }
-  .ai-row .nm { font-weight: 650; overflow-wrap: anywhere; }
+  .ai-row .nm { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ai-row .money { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .ai-row .money b { font-size: 1rem; }
   .ai-off .nm, .ai-off .money { opacity: .45; }
   .proj-head { cursor: pointer; }
-  .caret { display: inline-block; transition: transform .15s; color: var(--faint); }
+  .proj-meta { display: flex; align-items: center; gap: 8px; margin-top: 8px; min-width: 0; flex-wrap: wrap; }
+  .proj-meta .chip { max-width: 100%; min-width: 0; }
+  .proj-meta .chip span.t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .caret { display: inline-block; transition: transform .15s; color: var(--faint); font-size: 0.8rem; }
   .open .caret { transform: rotate(90deg); }
   .cats { margin-top: 12px; border-top: 1px solid var(--border); }
   .cat { padding: 9px 0 9px 14px; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
   .cat:last-child { border-bottom: none; padding-bottom: 0; }
-  .share { height: 4px; border-radius: 4px; background: var(--track); margin-top: 6px; overflow: hidden; max-width: 260px; }
+  .share { height: 4px; border-radius: 4px; background: var(--track); margin-top: 8px; overflow: hidden; }
   .share i { display: block; height: 100%; background: var(--accent); }
+
+  /* procmon's own AI */
+  .own .seg { width: 100%; }
+  .own .seg button { flex: 1; }
+  .own select { flex: 1; min-width: 0; max-width: 320px; }
+  .own details { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px; }
+  .own summary { cursor: pointer; font-size: 0.84rem; color: var(--muted); }
+  .own .where { font-size: 0.82rem; color: var(--muted); line-height: 1.55; margin-top: 8px; }
+  .own .where b { color: var(--text); font-weight: 600; }
 
   .paper { background: #fff; color: #111; border-radius: var(--radius); padding: 22px; border: 1px solid var(--border); overflow-x: auto; }
   .paper table { max-width: 100%; }
@@ -34,44 +96,13 @@
   .skeleton { height: 14px; border-radius: 6px; background: linear-gradient(90deg, var(--track), var(--card-2), var(--track));
               background-size: 200% 100%; animation: shimmer 1.3s infinite; margin: 10px 0; }
   @keyframes shimmer { to { background-position: -200% 0; } }
-
-  /* History: Claude Code and apps stacked per month */
-  .hist { --cc: var(--accent); --ap: var(--amber); }
-  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; }
-  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
-  .months { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(44px, 1fr); gap: 10px; align-items: end;
-            height: 210px; padding-top: 22px; overflow-x: auto; }
-  .mcol { display: flex; flex-direction: column; align-items: center; height: 100%; justify-content: flex-end; min-width: 0; }
-  .mval { font-size: 0.72rem; font-variant-numeric: tabular-nums; color: var(--text); margin-bottom: 4px; white-space: nowrap; }
-  .mbar { width: 100%; max-width: 64px; position: relative; display: flex; flex-direction: column-reverse; }
-  .mbar .cc { background: var(--cc); border-radius: 0 0 4px 4px; }
-  .mbar .ap { background: var(--ap); border-bottom: 2px solid var(--card); }
-  .mbar > :last-child { border-top-left-radius: 4px; border-top-right-radius: 4px; }
-  .mbar .pace { position: absolute; left: 0; right: 0; bottom: 0; border: 1.5px dashed var(--faint); border-radius: 4px; }
-  .mlbl { font-size: 0.72rem; color: var(--muted); margin-top: 6px; white-space: nowrap; }
-  .htable { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-  .htable th { text-align: left; color: var(--muted); font-weight: 600; font-size: 0.76rem; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--border); }
-  .htable td { padding: 8px 8px 8px 0; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
-  .htable tr:last-child td { border-bottom: none; }
-  .htable .r { text-align: right; white-space: nowrap; }
-  .up { color: var(--red); } .down { color: var(--green); }
-  .spark { display: flex; gap: 2px; align-items: end; height: 22px; width: 90px; }
-  .spark i { flex: 1; background: var(--accent); border-radius: 1px; min-height: 1px; opacity: .85; }
-  .spark i.now { opacity: .45; }
-  @media (max-width: 760px) {
-    .htable .opt { display: none; }
-    .htable { font-size: 0.82rem; }
-    .htable td, .htable th { padding-right: 6px; }
-    .htable .share { max-width: 110px !important; }
-  }
 </style>
 {% endblock %}
 {% block body %}
 <div class="page-head">
   <div>
     <h1>AI</h1>
-    <p>Every AI call from the processes procmon starts, with a switch for each app and agent (takes effect within about
-      15 seconds), plus Claude Code on your plan.</p>
+    <p>All your AI spend in one place: Claude Code (valued at API rates) and the AI calls your apps make.</p>
   </div>
 </div>
 
@@ -86,58 +117,72 @@
   <span class="btn sm go">Details →</span>
 </a>
 
-<div class="card" id="ahia-card" style="margin-top:12px">
-  <div class="card-h"><h2>procmon's own AI</h2><span class="tiny muted" id="ahia-chip"></span></div>
-  <div class="seg" id="ahia-mode" role="radiogroup" aria-label="AI for procmon's own work">
-    <button type="button" data-mode="anthropic" class="on">Claude Haiku (Anthropic API)</button>
-    <button type="button" data-mode="ahia">ahïa — your models (on your server)</button>
-  </div>
-  <div class="small" id="ahia-status" style="margin-top:10px">Checking ahïa…</div>
-  <div class="row wrap-row" style="margin-top:8px; gap:8px">
-    <label class="small muted" for="ahia-model">ahïa model</label>
-    <select id="ahia-model" style="max-width:280px" disabled><option value="default">Default</option></select>
-    <button type="button" class="sm" id="ahia-check">Check again</button>
-  </div>
-  <div class="tiny muted" id="ahia-where" style="margin-top:10px"></div>
-  <div class="tiny" id="ahia-error" style="margin-top:6px; color:var(--red)" hidden></div>
-</div>
-
 <div class="tabs">
-  <div class="seg" role="tablist">
-    <button type="button" data-tab="spend" class="on">Spend &amp; switches</button>
-    <button type="button" data-tab="history">History</button>
+  <div class="seg scroll" role="tablist">
+    <button type="button" data-tab="overview" class="on">Overview</button>
+    <button type="button" data-tab="spend">Apps &amp; switches</button>
     <button type="button" data-tab="recap">Daily recap</button>
   </div>
-  <div class="seg" id="windows">
+  <div class="seg" id="ranges">
+    <button type="button" data-range="7d">7d</button>
+    <button type="button" data-range="30d" class="on">30d</button>
+    <button type="button" data-range="90d">90d</button>
+    <button type="button" data-range="all">All</button>
+  </div>
+  <div class="seg" id="windows" hidden>
     <button type="button" data-window="24h" class="on">24h</button>
     <button type="button" data-window="7d">7d</button>
     <button type="button" data-window="30d">30d</button>
   </div>
 </div>
 
-<div id="tab-spend">
-  <div class="stats" id="totals"><div class="stat"><div class="skeleton" style="width:60%"></div><div class="skeleton" style="width:40%"></div></div></div>
-  <div class="section stack" id="rows"></div>
+<div id="tab-overview" class="ov">
+  <div class="stats" id="o-stats"><div class="stat"><div class="skeleton" style="width:60%"></div><div class="skeleton" style="width:40%"></div></div></div>
+  <div class="card" style="margin-top:12px">
+    <div class="card-h"><h2 id="o-chart-title">By day</h2>
+      <div class="legend"><span><i style="background:var(--cc)"></i>Claude Code</span><span><i style="background:var(--ap)"></i>Apps</span></div></div>
+    <div class="readout" id="o-readout"></div>
+    <div class="dbars" id="o-bars"></div>
+    <div class="xaxis" id="o-x"></div>
+  </div>
+  <div class="two section">
+    <div class="card">
+      <div class="card-h"><h2>By project</h2><span class="tiny muted" id="o-proj-n"></span></div>
+      <div class="plist" id="o-projects"></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h2>By model</h2></div>
+      <div class="plist" id="o-models"></div>
+    </div>
+  </div>
+  <div class="section" id="o-months-wrap" hidden>
+    <h2>By month</h2>
+    <div class="card" style="overflow-x:auto"><table class="htable" id="o-months"></table></div>
+  </div>
+  <p class="tiny muted" id="o-meta" style="margin-top:14px"></p>
 </div>
 
-<div id="tab-history" class="hist" hidden>
-  <div class="stats" id="h-totals"><div class="stat"><div class="skeleton" style="width:60%"></div><div class="skeleton" style="width:40%"></div></div></div>
+<div id="tab-spend" hidden>
+  <div class="stats" id="totals"><div class="stat"><div class="skeleton" style="width:60%"></div><div class="skeleton" style="width:40%"></div></div></div>
+  <div class="section stack" id="rows"></div>
+
   <div class="section">
-    <h2>By month</h2>
-    <div class="card">
-      <div class="legend"><span><i style="background:var(--cc)"></i>Claude Code (at API rates)</span><span><i style="background:var(--ap)"></i>Apps</span><span id="h-pace-key" hidden><i style="border:1.5px dashed var(--faint)"></i>this month on pace</span></div>
-      <div class="months" id="h-chart"></div>
+    <h2>procmon's own AI</h2>
+    <div class="card own" id="ahia-card">
+      <div class="card-h"><span class="small muted">Used for the "ideas for the rest of your window" tips</span><span class="chip" id="ahia-chip">…</span></div>
+      <div class="seg" id="ahia-mode" role="radiogroup" aria-label="AI for procmon's own work">
+        <button type="button" data-mode="anthropic" class="on">Claude Haiku</button>
+        <button type="button" data-mode="ahia">ahïa (your server)</button>
+      </div>
+      <div class="small" id="ahia-status" style="margin-top:12px">Checking ahïa…</div>
+      <div class="row" style="margin-top:10px">
+        <select id="ahia-model" aria-label="ahïa model" disabled><option value="default">Default model</option></select>
+        <button type="button" class="sm" id="ahia-check">Check again</button>
+      </div>
+      <div class="tiny" id="ahia-error" style="margin-top:8px; color:var(--red)" hidden></div>
+      <details><summary>What goes where</summary><div class="where" id="ahia-where"></div></details>
     </div>
-    <div class="card" style="margin-top:12px; overflow-x:auto"><table class="htable" id="h-months"></table></div>
   </div>
-  <div class="section">
-    <div class="row" style="justify-content:space-between; margin-bottom:10px">
-      <h2 style="margin:0; font-size:0.78rem; text-transform:uppercase; letter-spacing:.07em; color:var(--muted); font-weight:650">By project</h2>
-      <div class="seg" id="h-sort"><button type="button" data-sort="total" class="on">All time</button><button type="button" data-sort="this_month">This month</button></div>
-    </div>
-    <div class="card" style="overflow-x:auto"><table class="htable" id="h-projects"></table></div>
-  </div>
-  <p class="tiny muted" id="h-meta" style="margin-top:14px"></p>
 </div>
 
 <div id="tab-recap" hidden>
@@ -192,7 +237,7 @@ function render() {
     const w = p.windows[win], open = expanded.has(p.id);
     const cats = [...p.categories].sort((a, b) => b.windows[win].cost - a.windows[win].cost || b.windows[win].calls - a.windows[win].calls || a.name.localeCompare(b.name));
     const status = !p.enabled ? `<span class="chip red">AI off</span>` : p.reporting.length
-      ? `<span class="chip green"><span class="dot sm green"></span>${esc(p.reporting.join(", "))}</span>`
+      ? `<span class="chip green" title="${esc(p.reporting.join(", "))}"><span class="dot sm green"></span><span class="t">${esc(p.reporting.map(r => r.replace(p.name + " ", "")).join(", "))}</span></span>`
       : `<span class="small muted">${p.windows["30d"].calls ? "Not reporting right now" : "No AI seen"}</span>`;
     const catRows = cats.map(c => {
       const cw = c.windows[win];
@@ -202,14 +247,14 @@ function render() {
         ${sw(c.enabled, `AI for ${c.name}`, `data-project="${esc(p.id)}" data-category="${esc(c.name)}" ${p.enabled ? "" : "disabled"}`)}</div>`;
     }).join("");
     return `<div class="card ${open ? "open" : ""}">
-      <div class="ai-row proj-head ${p.enabled ? "" : "ai-off"}" data-toggle="${esc(p.id)}">
-        <div class="grow">
-          <div class="row" style="gap:8px">${cats.length ? `<span class="caret">▸</span>` : ""}<span class="nm">${esc(p.name)}</span>${cats.length ? `<span class="tiny muted">${cats.length} agent${cats.length === 1 ? "" : "s"}</span>` : ""}</div>
-          <div class="row wrap-row" style="gap:8px; margin-top:4px">${status}<span class="tiny muted">${detail(w)}</span></div>
-          <div class="share"><i style="width:${cost(p) / max * 100}%"></i></div>
+      <div class="proj-head ${p.enabled ? "" : "ai-off"}" data-toggle="${esc(p.id)}">
+        <div class="ai-row">
+          <div class="grow row" style="gap:8px">${cats.length ? `<span class="caret">▸</span>` : ""}<span class="nm">${esc(p.name)}</span>${cats.length ? `<span class="tiny muted" style="white-space:nowrap">${cats.length} agent${cats.length === 1 ? "" : "s"}</span>` : ""}</div>
+          <div class="money"><b>${money(w)}</b></div>
+          ${sw(p.enabled, `AI for ${p.name}`, `data-project="${esc(p.id)}" data-category=""`)}
         </div>
-        <div class="money"><b>${money(w)}</b></div>
-        ${sw(p.enabled, `AI for ${p.name}`, `data-project="${esc(p.id)}" data-category=""`)}
+        <div class="proj-meta">${status}<span class="tiny muted">${detail(w)}</span></div>
+        <div class="share"><i style="width:${cost(p) / max * 100}%"></i></div>
       </div>
       ${open && cats.length ? `<div class="cats">${catRows}</div>` : ""}
     </div>`;
@@ -321,98 +366,139 @@ async function recapSend(start) {
 }
 document.getElementById("recap-send").addEventListener("click", () => recapSend(true));
 
-// ---- History: all time, by month and project ----
-let hist = null, histTimer = null, histSort = "total", histAll = false;
-const HIST_TOP = 15;
-const usd = x => x >= 1000 ? `$${Math.round(x).toLocaleString("en-US")}` : x >= 1 ? `$${x.toFixed(2)}` : x > 0 ? `$${x.toFixed(3)}` : "$0";
-const pct = c => c == null ? "" : `<span class="${c > 0.05 ? "up" : c < -0.05 ? "down" : "muted"}">${c > 0 ? "+" : ""}${Math.round(c * 100)}%</span>`;
+// ---- Overview: Claude Code at API rates + apps, any range, by day / project / model ----
+let ov = null, ovRange = "30d", ovTimer = null, ovSel = null, ovAllProjects = false;
+const OV_TOP = 10;
+const usd = x => x >= 1000 ? `$${Math.round(x).toLocaleString("en-US")}` : x >= 10 ? `$${x.toFixed(0)}` : x >= 1 ? `$${x.toFixed(2)}` : x > 0 ? `$${x.toFixed(2)}` : "$0";
+const pct = c => c == null ? "" : `<span class="${c > 0.05 ? "up" : c < -0.05 ? "down" : "muted"}">${c > 0 ? "▲" : c < 0 ? "▼" : ""}${Math.abs(Math.round(c * 100))}%</span>`;
+const nof = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
+const RANGE_WORDS = {"7d": "last 7 days", "30d": "last 30 days", "90d": "last 90 days", "all": "all time"};
 
-function renderHistory() {
-  const h = hist; if (!h) return;
-  const ms = h.months, t = h.totals, cur = ms.find(m => m.partial);
-  const prev = ms.length > 1 ? ms[ms.length - (cur ? 2 : 1)] : null;
-  document.getElementById("h-totals").innerHTML = `
-    <div class="stat"><div class="v">${usd(t.apps + t.cc)}</div><div class="k">all time${ms.length ? `, since ${esc(ms[0].label)}` : ""}</div></div>
-    <div class="stat"><div class="v">~${usd(t.cc)}</div><div class="k">Claude Code at API rates · ${t.cc_responses.toLocaleString()} replies</div></div>
-    <div class="stat"><div class="v">${usd(t.apps)}</div><div class="k">apps · ${t.apps_calls.toLocaleString()} calls since ${h.since.apps ? new Date(h.since.apps + "T12:00").toLocaleDateString([], {month: "short", day: "numeric"}) : "--"}</div></div>
-    <div class="stat"><div class="v">${cur ? usd(cur.total) : "$0"}</div><div class="k">this month${cur && cur.pace ? ` · on pace for ${usd(cur.pace)}` : ""}${cur && cur.change != null ? ` · ${pct(cur.change)} vs ${esc(prev.label.split(" ")[0])}` : ""}</div></div>`;
+function readout(b) {
+  const el = document.getElementById("o-readout");
+  if (!b) { el.innerHTML = ""; return; }
+  el.innerHTML = `<span class="muted">${esc(b.label)}${b.partial ? " (so far)" : ""}</span> · <b>${usd(b.total)}</b><br>
+    <span class="tiny muted">Claude Code ~${usd(b.cc)} · ${nof(b.cc_responses, "reply").replace("replys", "replies")} &nbsp;·&nbsp; apps ${usd(b.apps)} · ${nof(b.apps_calls, "call")}${b.pace ? ` &nbsp;·&nbsp; on pace for ${usd(b.pace)}` : ""}</span>`;
+}
 
-  const top = Math.max(1e-9, ...ms.map(m => Math.max(m.total, m.pace || 0)));
-  document.getElementById("h-pace-key").hidden = !(cur && cur.pace);
-  document.getElementById("h-chart").innerHTML = ms.map(m => {
-    const tip = `${m.label}${m.partial ? " (so far)" : ""}: ${usd(m.total)} · Claude Code ~${usd(m.cc)} · apps ${usd(m.apps)}${m.pace ? ` · on pace for ${usd(m.pace)}` : ""}`;
-    return `<div class="mcol" title="${esc(tip)}">
-      <div class="mval">${usd(m.total)}</div>
-      <div class="mbar" style="height:${m.total / top * 100}%">
-        <div class="cc" style="height:${m.total ? m.cc / m.total * 100 : 0}%"></div>
-        ${m.apps / top >= 0.004 ? `<div class="ap" style="height:max(3px, ${m.apps / m.total * 100}%)"></div>` : ""}
-        ${m.pace && m.pace > m.total ? `<div class="pace" style="height:${m.pace / m.total * 100}%"></div>` : ""}
-      </div>
-      <div class="mlbl">${esc(m.label.replace(" 20", " '"))}</div></div>`;
-  }).join("") || `<div class="empty">No usage recorded yet.</div>`;
+function renderOverview() {
+  const o = ov; if (!o) return;
+  const t = o.totals, words = RANGE_WORDS[o.range];
+  document.getElementById("o-stats").innerHTML = `
+    <div class="stat hero"><div class="v">${usd(t.total)}</div><div class="k">${esc(words)}</div>
+      <div class="sub">${t.change != null ? `${pct(t.change)} vs the ${o.range === "7d" ? "week" : esc(o.range)} before · ` : ""}${usd(t.per_day)}/day</div></div>
+    <div class="stat"><div class="v">${usd(o.today.total)}</div><div class="k">today</div>
+      <div class="sub">~${usd(o.today.cc)} Claude Code · ${usd(o.today.apps)} apps</div></div>
+    <div class="stat"><div class="v">~${usd(t.cc)}</div><div class="k">Claude Code at API rates</div>
+      <div class="sub">${nof(t.cc_responses, "reply").replace("replys", "replies")} · ${t.total ? Math.round(t.cc / t.total * 100) : 0}% of spend</div></div>
+    <div class="stat"><div class="v">${usd(t.apps)}</div><div class="k">apps (billed)</div>
+      <div class="sub">${nof(t.apps_calls, "call")}</div></div>`;
 
-  document.getElementById("h-months").innerHTML = `<tr><th>Month</th><th class="r">Total</th><th class="r">Claude Code</th><th class="r">Apps</th><th class="r opt">Replies · calls</th><th class="r">vs month before</th></tr>` +
-    [...ms].reverse().map(m => `<tr><td>${esc(m.label)}${m.partial ? ` <span class="tiny muted">so far</span>` : ""}</td>
-      <td class="r"><b>${usd(m.total)}</b>${m.pace ? `<div class="tiny muted">on pace ${usd(m.pace)}</div>` : ""}</td>
-      <td class="r">~${usd(m.cc)}</td><td class="r">${usd(m.apps)}</td>
-      <td class="r opt muted">${m.cc_responses.toLocaleString()} · ${m.apps_calls.toLocaleString()}</td>
-      <td class="r">${pct(m.change)}${m.partial && m.change != null ? `<div class="tiny muted">on pace</div>` : ""}</td></tr>`).join("");
+  // chart
+  const ser = o.series, monthly = o.by === "month";
+  document.getElementById("o-chart-title").textContent = monthly ? "By month" : "By day";
+  const top = Math.max(1e-9, ...ser.map(b => Math.max(b.total, b.pace || 0)));
+  const bars = document.getElementById("o-bars");
+  bars.style.setProperty("--gap", ser.length > 60 ? "1px" : ser.length > 20 ? "2px" : "6px");
+  bars.innerHTML = ser.map((b, i) => `<div class="dbar ${b.partial ? "now" : ""} ${ovSel === i ? "sel" : ""}" data-i="${i}" title="${esc(b.label)}: ${usd(b.total)}">
+      ${ser.length <= 12 && b.total ? `<div class="val">${usd(b.total)}</div>` : ""}
+      ${b.pace && b.pace > b.total ? `<div class="pace" style="height:${b.pace / top * 100}%"></div>` : ""}
+      <div class="stack" style="height:${b.total / top * 100}%">
+        <div class="cc" style="height:${b.total ? b.cc / b.total * 100 : 0}%"></div>
+        <div class="ap" style="height:${b.total ? Math.max(b.apps / b.total * 100, b.apps ? 2 : 0) : 0}%"></div>
+      </div></div>`).join("");
+  const short = b => monthly ? b.label.replace(/ 20(\d\d)/, " ’$1") : b.label.replace(/^\w+ /, "");
+  const xs = monthly ? ser : ser.length ? [ser[0], ser[Math.floor((ser.length - 1) / 2)], ser[ser.length - 1]] : [];
+  const x = document.getElementById("o-x");
+  x.className = "xaxis" + (monthly ? " months" : "");
+  x.innerHTML = xs.map(b => `<span>${esc(short(b))}</span>`).join("");
+  if (ovSel == null || ovSel >= ser.length) {
+    const best = o.busiest[0];
+    readout(best ? {...best, label: `Busiest: ${best.label}`} : ser[ser.length - 1]);
+  } else readout(ser[ovSel]);
 
-  const keys = ms.map(m => m.month);
-  const ps = [...h.projects].sort((a, b) => b[histSort] - a[histSort] || b.total - a.total);
-  const pmax = Math.max(1e-9, ...ps.map(p => p[histSort]));
-  document.getElementById("h-projects").innerHTML = `<tr><th>Project</th><th class="opt">By month</th><th class="r">${histSort === "total" ? "All time" : "This month"}</th><th class="r">${histSort === "total" ? "This month" : "All time"}</th><th class="r opt">Claude Code</th><th class="r opt">Apps</th></tr>` +
-    ps.filter(p => p[histSort] >= 0.005).slice(0, histAll ? undefined : HIST_TOP).map(p => {
-      const vals = keys.map(k => (p.cc[k] || 0) + (p.apps[k] || 0)), vmax = Math.max(1e-9, ...vals);
-      const spark = vals.map((v, i) => `<i class="${keys[i] === h.this_month ? "now" : ""}" style="height:${Math.max(v / vmax * 100, v ? 6 : 0)}%" title="${esc(ms[i].label)}: ${usd(v)}"></i>`).join("");
-      const other = histSort === "total" ? p.this_month : p.total;
-      return `<tr><td><b>${esc(p.name)}</b><div class="share" style="max-width:180px"><i style="width:${p[histSort] / pmax * 100}%"></i></div></td>
-        <td class="opt"><div class="spark">${spark}</div></td>
-        <td class="r"><b>${usd(p[histSort])}</b></td><td class="r muted">${usd(other)}</td>
-        <td class="r opt">~${usd(p.cc_total)}<div class="tiny muted">${p.cc_responses.toLocaleString()} replies</div></td>
-        <td class="r opt">${usd(p.apps_total)}<div class="tiny muted">${p.apps_calls.toLocaleString()} calls</div></td></tr>`;
-    }).join("");
-  const shown = ps.filter(p => p[histSort] >= 0.005).length;
-  if (shown > HIST_TOP) document.getElementById("h-projects").insertAdjacentHTML("beforeend",
-    `<tr><td colspan="6"><a href="#" id="h-more">${histAll ? "Show top " + HIST_TOP : `Show all ${shown}`}</a></td></tr>`);
-  const more = document.getElementById("h-more");
-  if (more) more.addEventListener("click", ev => { ev.preventDefault(); histAll = !histAll; renderHistory(); });
+  // projects
+  const ps = o.projects, pmax = Math.max(1e-9, ...ps.map(p => p.total));
+  document.getElementById("o-proj-n").textContent = `${ps.length} project${ps.length === 1 ? "" : "s"}`;
+  const shown = ovAllProjects ? ps : ps.slice(0, OV_TOP);
+  document.getElementById("o-projects").innerHTML = shown.map(p => {
+    const smax = Math.max(1e-9, ...p.series);
+    const spark = p.series.length > 1 ? `<span class="spark">${p.series.map(v => `<i style="height:${v ? Math.max(v / smax * 100, 8) : 0}%"></i>`).join("")}</span>` : "";
+    return `<div class="prow"><div class="nm">${esc(p.name)}</div><div class="amt">${usd(p.total)}</div>
+      <div class="meta"><span class="sbar" title="Claude Code ~${usd(p.cc)} · apps ${usd(p.apps)}"><i class="cc" style="width:${p.cc / pmax * 100}%"></i><i class="ap" style="width:${Math.max(p.apps / pmax * 100, p.apps ? 1 : 0)}%"></i></span>
+        <span style="white-space:nowrap">${p.cc ? `~${usd(p.cc)} CC` : ""}${p.cc && p.apps ? " · " : ""}${p.apps ? `${usd(p.apps)} apps` : ""}</span>${spark}</div></div>`;
+  }).join("") + (ps.length > OV_TOP ? `<button type="button" class="linkbtn" id="o-more">${ovAllProjects ? `Show top ${OV_TOP}` : `Show all ${ps.length}`}</button>` : "")
+    || `<div class="empty">Nothing in this range.</div>`;
+  const more = document.getElementById("o-more");
+  if (more) more.addEventListener("click", () => { ovAllProjects = !ovAllProjects; renderOverview(); });
 
-  const sc = h.scan;
-  document.getElementById("h-meta").innerHTML = `Claude Code is covered by the plan; its figures are what the same tokens would cost at API list rates, and each reply counts toward the app whose files it worked on. App tracking began ${h.since.apps ? esc(h.since.apps) : "--"}. `
-    + (sc.scanning ? "Reading transcripts…" : sc.scanned_at ? `Transcripts read ${new Date(sc.scanned_at).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}. ` : "")
+  // models
+  const ms = o.models.filter(m => m.cost >= 0.005 || m.count), mmax = Math.max(1e-9, ...ms.map(m => m.cost));
+  document.getElementById("o-models").innerHTML = ms.slice(0, 12).map(m => `<div class="prow">
+      <div class="nm">${esc(m.model)}<span class="kind ${m.kind === "cc" ? "cc" : "ap"}">${m.kind === "cc" ? "Claude Code" : "apps"}</span></div>
+      <div class="amt">${m.kind === "cc" ? "~" : ""}${usd(m.cost)}</div>
+      <div class="meta"><span class="sbar"><i class="${m.kind === "cc" ? "cc" : "ap"}" style="width:${m.cost / mmax * 100}%"></i></span>
+        <span style="white-space:nowrap">${m.kind === "cc" ? nof(m.count, "reply").replace("replys", "replies") : nof(m.count, "call")}</span></div></div>`).join("")
+    || `<div class="empty">Nothing in this range.</div>`;
+
+  // months table (all time)
+  document.getElementById("o-months-wrap").hidden = !monthly;
+  if (monthly) {
+    document.getElementById("o-months").innerHTML = `<tr><th>Month</th><th class="r">Total</th><th class="r">Claude Code</th><th class="r">Apps</th><th class="r">vs before</th></tr>` +
+      [...ser].reverse().map((m, i, arr) => {
+        const prev = arr[i + 1], basis = m.pace || m.total;
+        const ch = prev && prev.total ? basis / prev.total - 1 : null;
+        return `<tr><td>${esc(m.label)}${m.partial ? ` <span class="tiny muted">so far</span>` : ""}</td>
+          <td class="r"><b>${usd(m.total)}</b>${m.pace ? `<div class="tiny muted">on pace ${usd(m.pace)}</div>` : ""}</td>
+          <td class="r">~${usd(m.cc)}</td><td class="r">${usd(m.apps)}</td><td class="r">${pct(ch)}</td></tr>`;
+      }).join("");
+  }
+
+  const sc = o.scan;
+  document.getElementById("o-meta").innerHTML = `Claude Code is covered by your plan: its figures are what the same tokens would cost at API list rates (as in the 5 PM email), and each reply counts toward the project whose files it worked on. Apps are what they were billed. `
+    + (sc.scanning ? "Reading transcripts… " : sc.scanned_at ? `Transcripts read ${new Date(sc.scanned_at).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}. ` : "")
     + (sc.error ? `<span class="up">Last read failed: ${esc(sc.error)}</span> ` : "")
-    + (sc.scanning ? "" : `<a href="#" id="h-rescan">Re-read now</a>`);
-  const rs = document.getElementById("h-rescan");
-  if (rs) rs.addEventListener("click", ev => { ev.preventDefault(); loadHistory(true); });
+    + (sc.scanning ? "" : `<a href="#" id="o-rescan">Re-read now</a>`);
+  const rs = document.getElementById("o-rescan");
+  if (rs) rs.addEventListener("click", ev => { ev.preventDefault(); loadOverview(true); });
 }
 
-async function loadHistory(rescan) {
-  clearTimeout(histTimer);
+document.getElementById("o-bars").addEventListener("click", ev => {
+  const b = ev.target.closest(".dbar"); if (!b) return;
+  const i = +b.dataset.i;
+  ovSel = ovSel === i ? null : i;
+  renderOverview();
+});
+
+async function loadOverview(rescan) {
+  clearTimeout(ovTimer);
   try {
-    const res = await fetch("{{ url_for('api_ai_history') }}" + (rescan ? "?rescan=1" : ""));
-    if (res.ok) { hist = await res.json(); renderHistory(); }
-    if (rescan || (hist && hist.scan.scanning)) histTimer = setTimeout(() => loadHistory(false), 3000);
-  } catch (e) { histTimer = setTimeout(() => loadHistory(false), 5000); }
+    const res = await fetch(`{{ url_for('api_ai_overview') }}?range=${ovRange}` + (rescan ? "&rescan=1" : ""));
+    if (res.ok) { ov = await res.json(); renderOverview(); }
+    if (rescan || (ov && ov.scan.scanning)) ovTimer = setTimeout(() => loadOverview(false), 3000);
+  } catch (e) { ovTimer = setTimeout(() => loadOverview(false), 5000); }
 }
-document.querySelectorAll("#h-sort button").forEach(b => b.addEventListener("click", () => {
-  histSort = b.dataset.sort;
-  document.querySelectorAll("#h-sort button").forEach(x => x.classList.toggle("on", x === b));
-  renderHistory();
+document.querySelectorAll("#ranges button").forEach(b => b.addEventListener("click", () => {
+  ovRange = b.dataset.range; ovSel = null; ovAllProjects = false;
+  document.querySelectorAll("#ranges button").forEach(x => x.classList.toggle("on", x === b));
+  loadOverview(false);
 }));
 
 function showTab(name) {
   document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
-  document.getElementById("tab-spend").hidden = name !== "spend";
-  document.getElementById("tab-history").hidden = name !== "history";
-  document.getElementById("tab-recap").hidden = name !== "recap";
+  for (const t of ["overview", "spend", "recap"]) document.getElementById("tab-" + t).hidden = name !== t;
   document.getElementById("windows").hidden = name !== "spend";
+  document.getElementById("ranges").hidden = name !== "overview";
   if (name === "recap" && !recapAt) { loadRecap(false); recapSend(false); }
-  if (name === "history" && !hist) loadHistory(false);
-  history.replaceState(null, "", name === "spend" ? location.pathname : "#" + name);
+  if (name === "overview" && !ov) loadOverview(false);
+  history.replaceState(null, "", name === "overview" ? location.pathname : "#" + name);
 }
 document.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
-showTab(["#recap", "#history"].includes(location.hash) ? location.hash.slice(1) : "spend");
+if (location.hash === "#history") {          // the old History tab: all time
+  ovRange = "all";
+  document.querySelectorAll("#ranges button").forEach(x => x.classList.toggle("on", x.dataset.range === "all"));
+}
+showTab({"#recap": "recap", "#spend": "spend", "#apps": "spend"}[location.hash] || "overview");
 
 // procmon's own AI choice (ahia_models.py). Always shown, linked or not; ahïa is only used once it's picked here.
 let ahia = null;
@@ -434,12 +520,14 @@ function renderAhia() {
   let st = esc(AHIA_STATUS[a.status] || a.status);
   if (a.message && a.status !== "allowed") st += ` <span class="muted">(${esc(a.message)})</span>`;
   else if (a.message) st += ` <span class="muted">Last check: ${esc(a.message)}</span>`;
-  if (a.status === "allowed") st += a.auto ? " ahïa lets procmon send work on its own." : "";
+  st = (a.status === "allowed" ? `<span class="dot sm green"></span> ` : a.status === "error" || a.status === "off" ? `<span class="dot sm red"></span> ` : "") + st;
   if (a.local_only === false && a.status === "allowed") st += " ahïa may send work beyond your server.";
   document.getElementById("ahia-status").innerHTML = st;
-  document.getElementById("ahia-chip").textContent = a.mode === "ahia" ? "using ahïa" : "using Claude Haiku";
+  const chip = document.getElementById("ahia-chip");
+  chip.textContent = a.mode === "ahia" ? "Using ahïa" : "Using Claude Haiku";
+  chip.className = "chip " + (a.mode === "ahia" ? "accent" : "");
   const sel = document.getElementById("ahia-model");
-  sel.innerHTML = `<option value="default">Default</option>` + a.models.map(m =>
+  sel.innerHTML = `<option value="default">Default model</option>` + a.models.map(m =>
     `<option value="${esc(m.id)}">${esc(m.label)}${m.vision ? " (photos)" : ""}</option>`).join("");
   sel.value = a.model; sel.disabled = !a.linked;
   const tipsTo = a.mode === "ahia" && a.auto ? "ahïa" : "Claude Haiku" + (a.anthropic_key ? "" : " (needs ANTHROPIC_API_KEY in procmon/.env)");
@@ -447,7 +535,7 @@ function renderAhia() {
     `<b>Ideas to use the rest of a Claude Code window</b> (Claude page): ${esc(tipsTo)}.` + (a.auto_note ? ` ${esc(a.auto_note)}` : "")
       + (a.mode === "ahia" ? " If ahïa fails, Haiku answers instead." : ""),
     `<b>Daily recap email</b>: no AI, built from the records.`,
-    `Models listed: ${a.models.length ? esc(a.models.map(m => m.label).join(", ")) : "none known yet"}.`,
+    `<b>Your models</b>: ${a.models.length ? esc(a.models.map(m => m.label).join(", ")) : "none known yet"}.` + (a.status === "allowed" ? (a.auto ? " ahïa lets procmon send work on its own." : " ahïa hasn't allowed procmon to send work on its own.") : ""),
     `Nothing here needs web search or tools, so nothing has to stay on Claude.`,
   ].join("<br>");
   const err = document.getElementById("ahia-error");
@@ -474,6 +562,7 @@ document.getElementById("ahia-check").addEventListener("click", () => loadAhia(t
 loadAhia(false);
 
 load();
-setInterval(load, 15000);
+setInterval(() => { if (!document.getElementById("tab-spend").hidden) load(); }, 15000);
+setInterval(() => { if (!document.getElementById("tab-overview").hidden && !document.hidden) loadOverview(false); }, 120000);
 </script>
 {% endblock %}
