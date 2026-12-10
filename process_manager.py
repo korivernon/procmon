@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -89,6 +90,31 @@ logger = logging.getLogger(__name__)
 
 GRACEFUL_STOP_TIMEOUT_SECONDS = 10
 
+
+# procmon's own identity with ahïa (its AHIA_ID_KEY, its ahïa AI key...) must never reach the apps it starts
+# (12/10). procmon's app.py loads its .env into os.environ and every child got a copy, and an app's own
+# load_dotenv() never overrides a variable that's already set -- so PomTrader, Helm and the other apps went to ahïa
+# ID with procmon's key: "assert-redeem NO wrong app" for PomTrader's quotes and Claude Code via Helm, and apps
+# linking to ahïa AI as procmon. A child keeps such a variable only when its own settings set it.
+_IDENTITY = re.compile(r"^AHIA_[A-Z0-9_]*(KEY|SECRET|TOKEN)$")
+
+
+def _own_env_path() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+
+
+def _child_base_env(env_vars: Optional[dict] = None) -> dict:
+    """os.environ for a child, minus procmon's own ahïa keys (those whose value is the one in procmon's .env)."""
+    env = dict(os.environ)
+    try:
+        from dotenv import dotenv_values
+        mine = dotenv_values(_own_env_path())
+    except Exception:   # no python-dotenv or no file: nothing of procmon's was loaded from one
+        mine = {}
+    for k, v in mine.items():
+        if _IDENTITY.match(k) and v and env.get(k) == v and k not in (env_vars or {}):
+            env.pop(k, None)
+    return env
 
 def _duplicate_marker(process_id: str) -> str:
     """
@@ -161,7 +187,7 @@ def start_process(command: str, working_dir: Optional[str], env_vars: dict, log_
     # this machine's database address and role.
     command, working_dir = machine.expand(command), machine.expand(working_dir)
 
-    full_env = dict(os.environ)
+    full_env = _child_base_env(env_vars)
     full_env.update(env_vars or {})
     full_env.update(machine.env_for(command, working_dir, env_vars))
     full_env.update(ai_env.env_for(process_id, env_vars))
@@ -520,7 +546,7 @@ def run_one_shot(command: str, working_dir: Optional[str], env_vars: dict, log_p
     # this machine's database address and role.
     command, working_dir = machine.expand(command), machine.expand(working_dir)
 
-    full_env = dict(os.environ)
+    full_env = _child_base_env(env_vars)
     full_env.update(env_vars or {})
     full_env.update(machine.env_for(command, working_dir, env_vars))
     full_env.update(ai_env.env_for(process_id, env_vars))
