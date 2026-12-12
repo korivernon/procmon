@@ -3,3 +3,7 @@ venv
 __pycache__/
 *.log
 photon-notif
+parked.json
+parked.done.json
+parked.tmp
+parked.done.tmp

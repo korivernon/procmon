@@ -110,6 +110,7 @@ from procmon import claude_usage
 from procmon import emailer
 from procmon import machine
 from procmon import nodes
+from procmon import park
 from procmon import photon_client
 from procmon import process_manager as pm
 from procmon import usage_tracker
@@ -1191,13 +1192,16 @@ def _run_scheduled_process(process_id: str) -> None:
 # Startup / reconciliation
 # ---------------------------------------------------------------------------
 
-def _autostart_processes():
+def _autostart_processes(skip=frozenset()):
     """Only applies to run_mode="perpetual" -- a scheduled process's own
     cron schedule IS its "autostart" equivalent, registered separately
-    in create_app() below, not gated by the autostart flag at all."""
+    in create_app() below, not gated by the autostart flag at all.
+    `skip`: processes a safe restart's list already decided (park.py)."""
     with get_session() as db:
         to_start = db.query(Process).filter_by(autostart=True, run_mode="perpetual").all()
         for process in to_start:
+            if process.id in skip:
+                continue
             if _process_status(process) == "green":
                 continue
             if not _here(process)[0]:
@@ -1442,7 +1446,9 @@ def _store_commands_portably():
 def create_app():
     init_db()
     _store_commands_portably()
-    _autostart_processes()
+    # After a safe restart or shut down (Helm, park.py), the list written before it went down decides what starts:
+    # what was running comes back, what was stopped stays stopped.
+    _autostart_processes(skip=park.resume_at_boot())
     _register_all_scheduled_jobs()
     # The daily AI usage email at 5 PM Eastern: today so far and the month so far (ai_recap.py). A procmon that was down at
     # 5 still sends it within the next 3 hours rather than skipping the day.
