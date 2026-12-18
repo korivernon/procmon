@@ -24,6 +24,13 @@
   .node .proc .acts { display: flex; gap: 4px; }
   .node .proc .acts button { padding: 3px 8px; font-size: 0.74rem; border-radius: 7px; }
   .node .proc .acts button[disabled] { opacity: .5; }
+  /* touch: finger-sized, and Stop not a hair from Restart; a long process name sends the buttons to their own line */
+  @media (pointer: coarse) {
+    .node .proc { flex-wrap: wrap; row-gap: 6px; }
+    .node .proc .nm { min-width: 96px; }
+    .node .proc .acts { gap: 8px; margin-left: auto; }
+    .node .proc .acts button { padding: 7px 10px; font-size: 0.8rem; min-height: 34px; }
+  }
   #node-log pre { max-height: 60vh; overflow: auto; font-size: 0.75rem; white-space: pre-wrap; word-break: break-all; margin: 0; }
   #node-log { width: min(900px, 96vw); }
 </style>

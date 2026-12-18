@@ -202,6 +202,13 @@
     width: 100%; font: inherit; font-size: 0.93rem; color: var(--text); background: var(--sunken);
     border: 1px solid var(--border-2); border-radius: var(--radius-sm); padding: 10px 12px; outline: none; transition: border-color .15s, box-shadow .15s;
   }
+  /* Touch screens (asked 12/18: formatting across iPhone, iPad, Mac): iOS zooms the page into any field under 16px,
+     and the small buttons need a finger-sized height. */
+  @media (pointer: coarse) {
+    input[type=text], input[type=password], input[type=search], input[type=url], input[type=number], textarea, select { font-size: 16px; }
+    .seg button { min-height: 36px; }
+    button.sm, .btn.sm { min-height: 34px; }
+  }
   input:focus, textarea:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
   .check { display: flex; gap: 10px; align-items: flex-start; font-size: 0.9rem; font-weight: 500; color: var(--text); cursor: pointer; margin-bottom: 10px; }
   .check input { width: 17px; height: 17px; margin: 2px 0 0; accent-color: var(--accent); flex-shrink: 0; }
