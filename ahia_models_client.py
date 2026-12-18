@@ -121,6 +121,44 @@ def status(key: str) -> Link:
     return Link("error", message=d.get("error") or f"ahïa answered {st}")
 
 
+# ---- which model for which job (asked 12/18: "offer the different model options and select whichever is most
+# optimal for whichever task") ----
+AUTO = "auto"
+KINDS = {
+    "quick":   "fast",      # a title, a yes/no, one label, tidying a name: the small model, about twice as fast
+    "write":   "default",   # summaries, notes, rewrites, pulling fields out of text: the best of the local models
+    "extract": "default",
+    "reason":  "think",     # grading, planning, comparing, multi-step numbers: thinks first, slower
+    "see":     "vision",    # photos and scans
+}
+MODEL_CHOICES = [
+    {"id": AUTO, "label": "Auto", "note": "picks the best of your models for each job"},
+]
+
+
+def pick_model(kind=None, images=None, models=None):
+    """The ahïa model alias for one job. kind: quick | write | extract | reason | see (None = write).
+    Photos always go to the model that can see. `models` (Link.models) is checked when given: with no thinking or
+    fast model linked, the job falls back to the default model."""
+    if images:
+        return "vision"
+    alias = KINDS.get(kind or "write", "default")
+    if models is not None and alias in ("think", "fast"):
+        notes = " ".join(str(m.get("note") or "") + " " + str(m.get("label") or "") for m in models).lower()
+        if alias == "think" and "think" not in notes:
+            return "default"
+        if alias == "fast" and "fast" not in notes and "1.7" not in notes:
+            return "default"
+    return alias
+
+
+def choose(saved, kind=None, images=None, models=None):
+    """What to send as `model`: the person's saved pick, or (saved is empty / "auto") the best one for this job."""
+    if saved and saved != AUTO:
+        return saved
+    return pick_model(kind, images, models)
+
+
 def run_task(key: str, task: str, input=None, schema=None, model="default", images=None, timeout=1800):
     body = {"task": task, "input": input, "model": model, "wait": 60}
     if schema is not None:

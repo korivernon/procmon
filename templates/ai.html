@@ -176,7 +176,7 @@
       </select>
       <div class="small" id="ahia-status" style="margin-top:12px">Checking ahïa…</div>
       <div class="row" style="margin-top:10px">
-        <select id="ahia-model" aria-label="ahïa model" disabled><option value="default">Default model</option></select>
+        <select id="ahia-model" aria-label="ahïa model" disabled><option value="auto">Auto — best model for each job</option></select>
         <button type="button" class="sm" id="ahia-check">Check again</button>
       </div>
       <div class="tiny" id="ahia-error" style="margin-top:8px; color:var(--red)" hidden></div>
@@ -528,7 +528,7 @@ function renderAhia() {
   chip.textContent = a.mode === "ahia" ? "Using ahïa" : "Using Claude Haiku";
   chip.className = "chip " + (a.mode === "ahia" ? "accent" : "");
   const sel = document.getElementById("ahia-model");
-  sel.innerHTML = `<option value="default">Default model</option>` + a.models.map(m =>
+  sel.innerHTML = `<option value="auto">Auto — best model for each job</option>` + a.models.map(m =>
     `<option value="${esc(m.id)}">${esc(m.label)}${m.vision ? " (photos)" : ""}</option>`).join("");
   sel.value = a.model; sel.disabled = !a.linked;
   const tipsTo = a.mode === "ahia" && a.auto ? "ahïa" : "Claude Haiku" + (a.anthropic_key ? "" : " (needs ANTHROPIC_API_KEY in procmon/.env)");

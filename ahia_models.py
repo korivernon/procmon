@@ -100,7 +100,7 @@ def _apply(d, r):
                  local_only=bool(r.local_only))
         ids = {m["id"] for m in d["models"]}
         if d.get("model") not in ids:
-            d["model"] = "default"
+            d["model"] = client.AUTO                              # Auto: the best linked model for each job
     elif r.status == "off":
         d.pop("key_enc", None)
         d.update(status="off", message=r.message, auto=False)          # the models stay listed as last known
@@ -142,7 +142,8 @@ def refresh_in_background():
 
 
 def choose(mode=None, model=None):
-    """mode: "anthropic" (Haiku on the API) or "ahia". model: one of the linked models' ids, or "default"."""
+    """mode: "anthropic" (Haiku on the API) or "ahia". model: one of the linked models' ids, or "auto" (the best one
+    for each job; an older saved "default" means the same)."""
     with _lock:
         d = _load()
         if mode in ("anthropic", "ahia"):
@@ -150,11 +151,19 @@ def choose(mode=None, model=None):
                 raise ValueError("ahïa isn't linked")
             d["mode"] = mode
         if model is not None:
-            if model != "default" and model not in {m["id"] for m in d.get("models") or []}:
+            if model in ("default", ""):
+                model = client.AUTO
+            if model != client.AUTO and model not in {m["id"] for m in d.get("models") or []}:
                 raise ValueError("unknown model")
             d["model"] = model
         _save(d)
         return _view(d)
+
+
+def _saved_model(d):
+    """The saved pick; empty, "default" (the old name) and "auto" are all Auto."""
+    m = d.get("model")
+    return client.AUTO if m in (None, "", "default", client.AUTO) else m
 
 
 def _view(d):
@@ -167,7 +176,7 @@ def _view(d):
                "for on their own, so they stay on Haiku.")
     return {"configured": configured(), "owner": _owner(), "status": d.get("status") or ("none" if configured()
             else "not_configured"), "message": d.get("message"), "linked": linked, "mode": mode,
-            "models": d.get("models") or [], "model": d.get("model") or "default", "auto": bool(d.get("auto")),
+            "models": d.get("models") or [], "model": _saved_model(d), "auto": bool(d.get("auto")),
             "local_only": d.get("local_only", True), "checked_at": d.get("checked_at"), "last_error": d.get("last_error"),
             "last_error_at": d.get("last_error_at"), "last_ok_at": d.get("last_ok_at"), "auto_note": why,
             "anthropic_key": bool(os.environ.get("ANTHROPIC_API_KEY"))}
@@ -186,16 +195,18 @@ def usable():
 
 # ---- running ---------------------------------------------------------------------------------------------------------
 
-def run(task, input=None, schema=None, timeout=900):
-    """run_task with the chosen model. Blocks for as long as ahïa takes: call it from a worker thread, never a request.
+def run(task, input=None, schema=None, timeout=900, kind=None, images=None):
+    """run_task with the chosen model, or on Auto the best linked one for this kind of job (quick | write | extract |
+    reason | see; asked 12/18: "select whichever is most optimal for whichever task"). Blocks for as long as ahïa takes: call it from a worker thread, never a request.
     Raises client.AhiaError. Records the last error / success for the /ai page."""
     with _lock:
         d = _load()
-        key, model = _key(d), d.get("model") or "default"
+        key = _key(d)
+        model = client.choose(_saved_model(d), kind=kind, images=images, models=d.get("models") or None)
     if not key:
         raise client.AhiaError("ahïa isn't linked")
     try:
-        result = client.run_task(key, task, input=input, schema=schema, model=model, timeout=timeout)
+        result = client.run_task(key, task, input=input, schema=schema, model=model, images=images, timeout=timeout)
     except client.AhiaError as e:
         note(str(e))
         e.noted = True                       # so a caller's fallback doesn't record it twice

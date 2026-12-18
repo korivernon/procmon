@@ -443,7 +443,7 @@ def _ask_ahia(key, prompt):
     answer that doesn't fit falls back to Haiku when there's an API key, with the problem shown on the tip."""
     from procmon import ahia_models
     try:
-        out = ahia_models.run(TIP_SYSTEM + "\n\n" + prompt, schema=TIP_SCHEMA, timeout=900)
+        out = ahia_models.run(TIP_SYSTEM + "\n\n" + prompt, schema=TIP_SCHEMA, timeout=900, kind="write")
         tips = out.get("tips") if isinstance(out, dict) else None
         if not (isinstance(tips, list) and tips and all(isinstance(t, str) for t in tips)):
             raise ahia_models.client.AhiaError("ahïa's answer didn't fit (expected a list of tips)")

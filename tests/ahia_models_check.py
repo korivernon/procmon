@@ -99,6 +99,27 @@ run = calls["run"][-1]
 assert run["key"] == KEY and run["model"] == "local/qwen3:4b-instruct" and "THE PROMPT" in run["task"]
 assert run["schema"] == cu.TIP_SCHEMA and M.view()["last_ok_at"]
 
+# 5b. Auto (asked 12/18): the saved pick "auto" (or the old "default" / nothing) sends each job to the best linked model
+with A.app.test_client() as c:
+    with c.session_transaction() as s:
+        s["authenticated"] = True
+    for sent in ("auto", "default"):
+        r = c.post("/api/ai/ahia", json={"model": sent})
+        assert r.status_code == 200 and r.json["model"] == "auto", r.json
+M.run("a tip", kind="write")
+assert calls["run"][-1]["model"] == "default"
+M.run("grade this", kind="reason")
+assert calls["run"][-1]["model"] in ("think", "default")     # think only when a thinking model is linked
+M.run("what is this", images=[{"mime": "image/png", "b64": "x"}])
+assert calls["run"][-1]["model"] == "vision"
+assert C.choose("local/x", "quick") == "local/x" and C.choose("", "quick") == "fast" and C.choose(None) == "default"
+assert C.choose("auto", "reason", models=[{"id": "a", "label": "Qwen3 4B"}]) == "default"
+assert C.choose("auto", "reason", models=[{"id": "a", "label": "Qwen3 4B Thinking"}]) == "think"
+with A.app.test_client() as c:
+    with c.session_transaction() as s:
+        s["authenticated"] = True
+    assert c.post("/api/ai/ahia", json={"model": "local/qwen3:4b-instruct"}).status_code == 200
+
 
 # 6. ahïa fails: Haiku answers instead and the error shows on the tip and on /ai
 class _Msgs:
