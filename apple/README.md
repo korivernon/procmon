@@ -1,0 +1,26 @@
+# procmon for iPhone and iPad
+
+procmon's own app (asked 12/20): the **AI**, **Claude**, **Projects**, **Usage** and **Cloudflare** pages as tabs, a
+**weekly** view (AI tab → Last 7 days → Weekly view), Home and Lock Screen **widgets**, a **Live Activity** for the
+live 5-hour window (Lock Screen + Dynamic Island), and an evening **bedtime reminder** (10:30 PM by default, Settings)
+to start a big overnight Claude Code run.
+
+- Bundle `com.ahiasolutions.procmon` (widgets `.widgets`), App Group `group.com.ahiasolutions.procmon`, team W7NWZ2CVC5.
+- Sign-in is procmon's own check (`POST /api/app/sign-in`: ahïa ID's owner, or the procmon password when ahïa ID is
+  down). The token lives in the Keychain, shared with the widgets; after that the app opens with Face ID.
+- The token opens every existing `/api/*` route (auth.py), so the tabs read the same JSON the web pages do, plus
+  `/api/app/glance` and `/api/app/weekly` (native.py).
+- Live Activity: the app starts it for the open window and sends its push token; procmon (native.py `push_loop`)
+  pushes the window's figures every 5 minutes, at once (high priority) when the % moves a point, ends it at the reset,
+  and with the push-to-start token starts one for each new window. Pushes use the team APNs key
+  (`APNS_KEY_PATH` / `APNS_KEY_ID` / `APNS_TEAM_ID` in procmon's .env) through the system curl over HTTP/2.
+- Simulator against a test server: `xcrun simctl spawn <udid> defaults write com.ahiasolutions.procmon baseURL http://127.0.0.1:<port>`.
+
+```
+scripts/asc.py register     # bundle ids + capabilities (done 12/21)
+scripts/asc.py status       # app record and latest builds
+scripts/testflight.sh       # archive + upload (needs the App Store Connect record "procmon")
+scripts/asc.py testers      # internal group "Me" with the account holder
+```
+
+Screenshots: `docs/ios-*.png`.

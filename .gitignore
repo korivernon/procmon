@@ -7,3 +7,6 @@ parked.json
 parked.done.json
 parked.tmp
 parked.done.tmp
+app_tokens.json
+app_activities.json
+*.tmp

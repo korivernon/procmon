@@ -1,0 +1,261 @@
+// What procmon's JSON looks like to the app. Decoded loosely: a field procmon drops or renames reads as empty rather
+// than failing the whole screen.
+import Foundation
+
+/// GET /api/app/glance -- the 5-hour window, today, this week and 30 days (widgets, Live Activity, AI tab).
+struct Glance: Codable, Equatable {
+    struct Window: Codable, Equatable {
+        var open: Bool
+        var hit: Bool
+        var pct: Double
+        var used: Double
+        var limit: Double
+        var start: Double?
+        var reset: Double?
+        var reset_in: String
+        var projected_pct: Double
+        var rate_now: Double
+        var line: String
+        var sub: String
+    }
+    struct Today: Codable, Equatable { var cc: Double; var apps: Double; var total: Double }
+    struct Week: Codable, Equatable { var total: Double; var prev: Double; var change: Double? }
+    struct Last30: Codable, Equatable {
+        var total: Double; var cc: Double; var apps: Double; var per_day: Double; var change: Double?
+        var cc_responses: Int; var apps_calls: Int
+    }
+    struct Day: Codable, Equatable, Identifiable {
+        var key: String; var label: String; var cc: Double; var apps: Double
+        var id: String { key }
+        var total: Double { cc + apps }
+    }
+    var updated: Double
+    var window: Window
+    var today: Today
+    var week: Week
+    var last30: Last30
+    var days: [Day]
+
+    var resetDate: Date? { window.reset.map { Date(timeIntervalSince1970: $0) } }
+    var updatedDate: Date { Date(timeIntervalSince1970: updated) }
+
+    static let sample = Glance(
+        updated: Date().timeIntervalSince1970,
+        window: .init(open: true, hit: false, pct: 42, used: 44.3, limit: 105.6, start: Date().timeIntervalSince1970 - 7200,
+                      reset: Date().timeIntervalSince1970 + 10800, reset_in: "3h 0m", projected_pct: 88, rate_now: 18,
+                      line: "42% of the limit · $44 of ~$106", sub: "Resets 4:50pm (in 3h 0m)"),
+        today: .init(cc: 61.2, apps: 1.4, total: 62.6),
+        week: .init(total: 719, prev: 1519, change: -0.53),
+        last30: .init(total: 3912, cc: 3850, apps: 62, per_day: 130, change: 0.12, cc_responses: 41000, apps_calls: 3100),
+        days: (0..<7).map { i in
+            .init(key: "2026-12-\(15 + i)", label: ["Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Mon"][i],
+                  cc: [120, 180, 90, 210, 60, 40, 62][i], apps: [2, 3, 1, 4, 1, 1, 1.4][i])
+        })
+}
+
+/// GET /api/app/weekly
+struct Weekly: Codable {
+    struct Day: Codable, Identifiable {
+        var key: String; var label: String; var cc: Double; var apps: Double; var responses: Int; var calls: Int
+        var id: String { key }
+        var total: Double { cc + apps }
+    }
+    struct Wk: Codable, Identifiable {
+        var week: String; var label: String; var cc: Double; var apps: Double; var days: Int; var total: Double
+        var id: String { week }
+    }
+    struct Project: Codable, Identifiable {
+        var name: String; var total: Double; var cc: Double; var apps: Double
+        var id: String { name }
+    }
+    var days: [Day]
+    var total: Double
+    var prev: Double
+    var change: Double?
+    var per_day: Double
+    var cc_responses: Int
+    var apps_calls: Int
+    var weeks: [Wk]
+    var projects: [Project]
+}
+
+/// GET /api/claude/usage (the Claude pacing page)
+struct ClaudeUsage: Decodable {
+    struct Pace: Decodable {
+        var open: Bool?
+        var used: Double?
+        var limit: Double?
+        var elapsed_min: Double?
+        var left_min: Double?
+        var rate_now: Double?
+        var rate_window: Double?
+        var idle_min: Double?
+        var sessions: Int?
+        var hit: Bool?
+        var room: Double?
+        var need_rate: Double?
+        var projected: Double?
+        var projected_pct: Double?
+        var hit_at: String?
+        var reset: String?
+        var start: String?
+        var advice: [String]?
+        var projects: [String: Double]?
+        var models: [String: Double]?
+    }
+    struct Day: Decodable, Identifiable { var day: String; var used: Double; var windows: Int; var hits: Int; var id: String { day } }
+    struct Model: Decodable, Identifiable { var model: String; var used: Double; var id: String { model } }
+    /// ["pomtrader", 114.98] -- a project and what it spent in a window
+    struct Spend: Decodable {
+        var name: String
+        var used: Double
+        init(from d: Decoder) throws {
+            var c = try d.unkeyedContainer()
+            name = try c.decode(String.self)
+            used = (try? c.decode(Double.self)) ?? 0
+        }
+    }
+    struct Win: Decodable, Identifiable {
+        var start: String; var end: String?; var used: Double; var responses: Int?; var sessions: Int?
+        var hit: Bool?; var pct: Double?; var top: [Spend]?
+        var id: String { start }
+        var topLine: String { (top ?? []).prefix(2).map { "\($0.name) \(Fmt.money($0.used))" }.joined(separator: " · ") }
+    }
+    struct Week: Decodable { var used: Double?; var prev: Double?; var windows: Int?; var util: Double? }   // util: % already
+    var pace: Pace?
+    var limit: Double?
+    var limit_basis: String?
+    var tip: String?
+    var trend: [String]?
+    var days: [Day]?
+    var hours: [Double]?
+    var models: [Model]?
+    var windows: [Win]?
+    var week: Week?
+}
+
+/// GET /api/ai/overview?range=
+struct AIOverview: Decodable {
+    struct Totals: Decodable {
+        var cc: Double; var apps: Double; var total: Double; var per_day: Double?; var days: Int?
+        var change: Double?; var prev_total: Double?; var cc_responses: Int?; var apps_calls: Int?
+    }
+    struct Point: Decodable, Identifiable {
+        var key: String; var label: String; var cc: Double; var apps: Double; var total: Double; var partial: Bool?
+        var id: String { key }
+    }
+    struct Project: Decodable, Identifiable {
+        var name: String; var cc: Double; var apps: Double; var total: Double; var cc_responses: Int?; var apps_calls: Int?
+        var id: String { name }
+    }
+    struct Model: Decodable, Identifiable {
+        var model: String; var kind: String; var cost: Double; var count: Int
+        var id: String { kind + model }
+    }
+    var range: String
+    var totals: Totals
+    var series: [Point]
+    var projects: [Project]
+    var models: [Model]
+}
+
+/// GET /api/status -- projects and their processes
+struct ProjectStatus: Decodable, Identifiable {
+    struct Proc: Decodable, Identifiable {
+        var id: String
+        var name: String
+        var status: String
+        var desired_state: String?
+        var run_mode: String?
+        var schedule_cron: String?
+        var last_exit_code: Int?
+        var last_started_at: String?
+        var last_stopped_at: String?
+        var off_here: String?
+        var log_bytes_24h: String?
+        var awaiting_restart_confirmation: Bool?
+        /// set up to run on another computer (procmon says why in off_here)
+        var elsewhere: Bool { !(off_here ?? "").isEmpty }
+        var isDown: Bool { status == "red" && !elsewhere && desired_state != "stopped" }
+    }
+    var id: String
+    var name: String
+    var public_url: String?
+    var status: String
+    var usage_24h: String?
+    var processes: [Proc]
+}
+
+/// GET /api/usage-summary -- log and database growth per process
+struct UsageRow: Decodable, Identifiable {
+    struct Win: Decodable { var log_bytes: Double?; var db_bytes: Double? }
+    var process_id: String
+    var process_name: String
+    var project_name: String
+    var windows: [String: Win]
+    var id: String { process_id }
+    func bytes(_ w: String) -> Double { (windows[w]?.log_bytes ?? 0) + (windows[w]?.db_bytes ?? 0) }
+}
+
+/// GET /api/cloudflare/status
+struct CloudflareStatus: Decodable {
+    struct Host: Decodable, Identifiable { var hostname: String; var service: String?; var id: String { hostname } }
+    struct Tunnel: Decodable, Identifiable {
+        var id: String; var name: String; var status: String?; var hostnames: [Host]?; var source: String?
+    }
+    var configured: Bool?
+    var valid: Bool?
+    var status: String?
+    var error: String?
+    var expires_on: String?
+    var zones: [String]?
+    var tunnels: [Tunnel]?
+}
+
+enum Fmt {
+    static func money(_ v: Double, cents: Bool = false) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .currency
+        f.currencyCode = "USD"
+        f.maximumFractionDigits = cents || abs(v) < 10 ? 2 : 0
+        f.minimumFractionDigits = f.maximumFractionDigits == 2 ? 2 : 0
+        return f.string(from: NSNumber(value: v)) ?? "$\(Int(v))"
+    }
+    static func minutes(_ m: Double) -> String {
+        let t = Int(m.rounded())
+        return t >= 60 ? "\(t / 60)h \(t % 60)m" : "\(t)m"
+    }
+    /// chart axes: whole dollars
+    static func axis(_ v: Double) -> String { v >= 1000 ? String(format: "$%.1fk", v / 1000) : "$\(Int(v))" }
+    static func pct(_ v: Double) -> String { "\(Int(v.rounded()))%" }
+    static func change(_ v: Double?) -> String {
+        guard let v else { return "" }
+        let p = Int((v * 100).rounded())
+        return p == 0 ? "flat" : (p > 0 ? "up \(p)%" : "down \(-p)%")
+    }
+    static func bytes(_ b: Double) -> String {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        return f.string(fromByteCount: Int64(b))
+    }
+    static func count(_ n: Int) -> String { n >= 1000 ? String(format: "%.1fk", Double(n) / 1000) : "\(n)" }
+    static func time(_ d: Date) -> String { d.formatted(date: .omitted, time: .shortened) }
+
+    /// procmon's timestamps: ISO with or without an offset (no offset = UTC)
+    static func date(_ s: String?) -> Date? {
+        guard let s, !s.isEmpty else { return nil }
+        let f = ISO8601DateFormatter()
+        for opts: ISO8601DateFormatter.Options in [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime]] {
+            f.formatOptions = opts
+            if let d = f.date(from: s) { return d }
+        }
+        let p = DateFormatter()
+        p.locale = Locale(identifier: "en_US_POSIX")
+        p.timeZone = TimeZone(identifier: "UTC")
+        for fmt in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss"] {
+            p.dateFormat = fmt
+            if let d = p.date(from: s) { return d }
+        }
+        return nil
+    }
+}

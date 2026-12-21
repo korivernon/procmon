@@ -18,7 +18,7 @@ import functools
 import hmac
 import os
 
-from flask import redirect, session, url_for
+from flask import jsonify, redirect, session, url_for
 
 PROCMON_PASSWORD = os.environ.get("PROCMON_PASSWORD")
 
@@ -33,9 +33,17 @@ def check_password(candidate: str) -> bool:
 
 
 def login_required(view):
+    """A signed-in browser, or procmon's iPhone app with its token (native.py) -- the app reads the same /api/* JSON
+    the pages do. A wrong token gets a 401, not the sign-in page, so the app knows to sign in again."""
     @functools.wraps(view)
     def wrapped(*args, **kwargs):
-        if not session.get("authenticated"):
-            return redirect(url_for("login"))
-        return view(*args, **kwargs)
+        if session.get("authenticated"):
+            return view(*args, **kwargs)
+        from procmon import native
+        raw = native.bearer()
+        if raw:
+            if native.token_ok(raw):
+                return view(*args, **kwargs)
+            return jsonify({"error": "signed out"}), 401
+        return redirect(url_for("login"))
     return wrapped

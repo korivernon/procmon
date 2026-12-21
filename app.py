@@ -109,6 +109,7 @@ from procmon import ai_usage
 from procmon import claude_usage
 from procmon import emailer
 from procmon import machine
+from procmon import native
 from procmon import nodes
 from procmon import park
 from procmon import photon_client
@@ -351,6 +352,9 @@ def _login_check(username: str, password: str, pin: str) -> tuple:
     if check_password(password):
         return True, None
     return False, "Incorrect password."
+
+
+native.register(app, _login_check)    # the iPhone app: /api/app/* and app tokens on every /api/* route
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -1462,6 +1466,7 @@ def create_app():
     threading.Thread(target=_reconcile_loop, daemon=True).start()
     threading.Thread(target=usage_tracker.sample_loop, daemon=True).start()
     threading.Thread(target=claude_usage.watch_loop, daemon=True).start()  # reads transcripts (~15s cold), asks for tips
+    native.start()          # Live Activity pushes for the iPhone app (needs the APNs key; a no-op without it)
     return app
 
 
