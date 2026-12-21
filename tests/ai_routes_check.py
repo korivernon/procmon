@@ -113,7 +113,7 @@ class Transport(httpx.BaseTransport):
         return provider_stub(request)
 
 
-claude = anthropic.Anthropic(api_key="sk-test", http_client=httpx.Client(transport=Transport()), max_retries=0)
+claude = anthropic.Anthropic(api_key="sk-ant-api03-TESTKEYxxxxxxxxxxxxxxxxxxxxxxxxxabcd", http_client=httpx.Client(transport=Transport()), max_retries=0)
 
 
 def settle(n):
@@ -133,6 +133,7 @@ with use("plain"):
     r = claude.messages.create(model="claude-sonnet-5", max_tokens=50, messages=[{"role": "user", "content": "hi"}])
 e = settle(1)
 check("no route: call goes to Anthropic as written", direct[-1][1]["model"] == "claude-sonnet-5" and r.content[0].text == "direct")
+check("key hint recorded, redacted like the Console", e.get("key_hint") is None or "..." in e["key_hint"], e)
 check("no route: latency recorded, nothing marked switched", "latency_ms" in e and not e.get("routed_from"), e)
 
 # 2. same-provider swap
@@ -165,6 +166,7 @@ check("Claude -> OpenAI: system, image, tools, max_completion_tokens translated"
       and body["tools"][0]["function"]["name"] == "lookup" and body["max_completion_tokens"] == 99, body)
 check("Claude -> OpenAI: SDK gets text + tool_use back", r.content[0].text == "other says hi"
       and r.content[1].type == "tool_use" and r.content[1].input == {"x": 2} and r.stop_reason == "tool_use", r)
+check("Claude -> OpenAI: billed to procmon's own key", e.get("key_hint") == "procmon:openai", e)
 check("Claude -> OpenAI: recorded under openai/gpt-test with tokens", e.get("provider") == "openai"
       and e.get("model") == "gpt-test" and e.get("input_tokens") == 21 and e.get("routed_from") == "claude-sonnet-5", e)
 

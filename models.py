@@ -217,6 +217,7 @@ class AiCall(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     requested_model = Column(String, nullable=True)     # what the app asked for, when procmon switched the model
     latency_ms = Column(Integer, nullable=True)
+    key_hint = Column(String, nullable=True)            # redacted key ("sk-ant-api03-R2D...igAA"), or procmon:<provider>
 
 
 class AiRoute(Base):

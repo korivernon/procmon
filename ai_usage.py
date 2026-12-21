@@ -109,7 +109,7 @@ def sync(body: dict) -> dict:
             db.add(AiCall(
                 project_id=project_id, process_name=process, category=_clean(event["category"]),
                 provider=provider, model=model, status=event["status"],
-                requested_model=_clean(event.get("routed_from")),
+                requested_model=_clean(event.get("routed_from")), key_hint=_clean(event.get("key_hint"), 40),
                 latency_ms=int(latency) if isinstance(latency, (int, float)) and 0 <= latency < 86_400_000 else None,
                 input_tokens=tokens_in, output_tokens=tokens_out, cache_write_tokens=cache_write,
                 cache_read_tokens=cache_read, web_searches=searches, created_at=when,

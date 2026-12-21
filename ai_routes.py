@@ -31,7 +31,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import text
 
-from procmon import ai_env, ai_relay, ai_usage
+from procmon import ai_env, ai_relay, ai_usage, provider_usage
 from procmon.auth import login_required
 from procmon.db import get_session
 from procmon.models import AiRoute, Project
@@ -40,7 +40,8 @@ log = logging.getLogger(__name__)
 bp = Blueprint("ai_routes", __name__)
 
 PROVIDERS = {"anthropic": "Claude (Anthropic)", "openai": "OpenAI", "ahia": "ahïa (your models)"}
-SHIM_ROUTES_VERSION = 2
+SHIM_ROUTES_VERSION = 2     # switching needs 2; the key hint for Billed-to-your-keys needs 3
+SHIM_KEYS_VERSION = 3
 POMTRADER_JOBS = os.path.expanduser("~/Development/pomtrader/pomtrader/execution/ai_pm/ai_jobs.py")
 WINDOWS = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30), "90d": timedelta(days=90)}
 
@@ -198,8 +199,19 @@ def set_note(project_id, category, note):
 
 # ---- the breakdown --------------------------------------------------------------------------------------------------
 
+def window_range(window):
+    """(since, until) in naive UTC: rolling windows end now; 'mtd' is this calendar month, 'last_month' the one before."""
+    now = datetime.utcnow()
+    this_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if window == "mtd":
+        return this_month, now
+    if window == "last_month":
+        return (this_month - timedelta(days=1)).replace(day=1), this_month
+    return now - WINDOWS.get(window, WINDOWS["30d"]), now
+
+
 def breakdown(window="30d") -> dict:
-    since = datetime.utcnow() - WINDOWS.get(window, WINDOWS["30d"])
+    since, until = window_range(window)
     tokens = "input_tokens + output_tokens + cache_write_tokens + cache_read_tokens"
     with get_session() as db:
         projects = {str(p.id): p.name for p in db.query(Project).all()}
@@ -217,12 +229,12 @@ def breakdown(window="30d") -> dict:
                    percentile_disc(0.5) WITHIN GROUP (ORDER BY latency_ms) AS p50_ms,
                    MIN(created_at) AS first_at, MAX(created_at) AS last_at,
                    array_agg(DISTINCT process_name) FILTER (WHERE process_name IS NOT NULL) AS processes
-            FROM procmon.ai_calls WHERE created_at >= :since GROUP BY 1, 2""").bindparams(since=since)).mappings().all()
+            FROM procmon.ai_calls WHERE created_at >= :since AND created_at < :until GROUP BY 1, 2""").bindparams(since=since, until=until)).mappings().all()
         models = db.execute(text("""
             SELECT project_id::text AS project_id, category, COALESCE(provider, '?') AS provider,
                    COALESCE(model, '?') AS model, COUNT(*) AS calls, COALESCE(SUM(cost), 0) AS cost
-            FROM procmon.ai_calls WHERE created_at >= :since AND status <> 'blocked'
-            GROUP BY 1, 2, 3, 4 ORDER BY calls DESC""").bindparams(since=since)).mappings().all()
+            FROM procmon.ai_calls WHERE created_at >= :since AND created_at < :until AND status <> 'blocked'
+            GROUP BY 1, 2, 3, 4 ORDER BY calls DESC""").bindparams(since=since, until=until)).mappings().all()
         ever = db.execute(text("""
             SELECT project_id::text AS project_id, category, MAX(created_at) AS last_at
             FROM procmon.ai_calls GROUP BY 1, 2""")).mappings().all()
@@ -313,6 +325,23 @@ def recent_calls(project_id, category, limit=40):
 @login_required
 def api_uses():
     return jsonify(breakdown(request.args.get("window", "30d")))
+
+
+@bp.route("/api/ai/billed")
+@login_required
+def api_billed():
+    """What the providers billed to each key vs what procmon recorded (provider_usage.py)."""
+    data = dict(provider_usage.summary(force=request.args.get("force") == "1"))
+    data["old_hooks"] = sorted({"%s / %s" % (projects, proc) for projects, procs in _shim_names().items()
+                                for proc, version in procs.items() if version < SHIM_KEYS_VERSION})
+    return jsonify(data)
+
+
+def _shim_names():
+    shim = ai_usage.shim_versions()
+    with get_session() as db:
+        names = {str(p.id): p.name for p in db.query(Project).all()}
+    return {names.get(pid, pid): procs for pid, procs in shim.items()}
 
 
 @bp.route("/api/ai/uses/calls")

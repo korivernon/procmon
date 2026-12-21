@@ -38,6 +38,20 @@
   .ai-calls-wrap { overflow-x: auto; }
   .ai-app-switch { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
   .ai-warn { color: var(--amber); font-size: 0.8rem; margin-top: 6px; }
+  .billed { margin-bottom: 14px; }
+  .billed .lines { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px 16px; margin: 10px 0; }
+  .billed .lines b { display: block; font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+  .billed .lines span { color: var(--muted); font-size: 0.78rem; }
+  .billed .lines .bad b { color: var(--red); }
+  .drip { display: flex; align-items: flex-end; gap: 2px; height: 46px; margin: 6px 0 2px; }
+  .drip i { flex: 1; background: var(--track); border-radius: 2px 2px 0 0; min-height: 2px; }
+  .drip i.on { background: var(--red); }
+  .keys { width: 100%; border-collapse: collapse; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+  .keys th, .keys td { text-align: left; padding: 5px 6px; border-top: 1px solid var(--border); }
+  .keys th { color: var(--muted); font-weight: 600; border-top: 0; white-space: nowrap; }
+  .keys td.n { text-align: right; white-space: nowrap; }
+  .keys-wrap { overflow-x: auto; }
+  .setup code { font-size: 0.8rem; }
 </style>
 {% endblock %}
 {% block body %}
@@ -55,6 +69,8 @@
       <button type="button" data-window="24h" class="on">24h</button>
       <button type="button" data-window="7d">7d</button>
       <button type="button" data-window="30d">30d</button>
+      <button type="button" data-window="mtd" class="ai-only" hidden>Month</button>
+      <button type="button" data-window="last_month" class="ai-only" hidden>Last month</button>
     </div>
     <div class="seg" id="groups">
       <button type="button" data-group="process" class="on">By process</button>
@@ -101,6 +117,11 @@ function byProject(list) {
 
 function render() {
   const ai = group === "ai";
+  document.querySelectorAll("#windows .ai-only").forEach(b => b.hidden = !ai);
+  if (!ai && !WINDOWS.includes(win)) {               // the month ranges are AI-only
+    win = "30d";
+    document.querySelectorAll("#windows button").forEach(b => b.classList.toggle("on", b.dataset.window === win));
+  }
   document.getElementById("intro-data").hidden = ai;
   document.getElementById("intro-ai").hidden = !ai;
   document.getElementById("ai-csv").hidden = !ai;
@@ -237,7 +258,8 @@ seg("windows", b => { win = b.dataset.window; if (group === "ai" && !ai[win]) lo
 seg("groups", b => { group = b.dataset.group; if (group === "ai") loadAi(); });
 
 // ---- AI API breakdown ------------------------------------------------------------------------------------------------
-let ai = {}, aiModels = null;
+let ai = {}, aiModels = null, billed = null;
+const WINDOW_TEXT = {"24h": "last 24h", "7d": "last 7 days", "30d": "last 30 days", mtd: "this month", last_month: "last month"};
 const openUses = new Set(), callCache = {};
 const useKey = u => u.project_id + "|" + u.category;
 const money = v => v == null ? "—" : v >= 100 ? "$" + v.toFixed(0) : v >= 1 ? "$" + v.toFixed(2) : v > 0 ? "$" + v.toFixed(3) : "$0";
@@ -248,9 +270,11 @@ const routeText = r => r ? `${PROVIDER[r.provider] || r.provider} · ${r.model}`
 
 async function loadAi(force) {
   try {
-    const [res, mres] = await Promise.all([fetch(`/api/ai/uses?window=${win}`), aiModels ? null : fetch("/api/ai/models")]);
+    const [res, mres, bres] = await Promise.all([fetch(`/api/ai/uses?window=${win}`), aiModels ? null : fetch("/api/ai/models"),
+                                                 fetch(`/api/ai/billed${force === "billed" ? "?force=1" : ""}`)]);
     if (res.ok) ai[win] = await res.json();
     if (mres && mres.ok) aiModels = await mres.json();
+    if (bres.ok) billed = await bres.json();
     // The 30-second refresh mustn't wipe a description being typed or a model being picked.
     const busy = document.activeElement && document.activeElement.matches("#rows textarea, #rows select");
     if (group === "ai" && (force || !busy)) render();
@@ -263,15 +287,16 @@ function renderAi() {
   if (!d) { el.innerHTML = `<div class="empty">Loading…</div>`; if (!ai[win]) loadAi(); return; }
   const t = d.total, top = d.uses.find(u => u.calls);
   document.getElementById("total").innerHTML = `
-    <div class="stat"><div class="v">${money(t.cost)}</div><div class="k">AI API spend, last ${win}</div></div>
+    <div class="stat"><div class="v">${money(t.cost)}</div><div class="k">recorded by procmon, ${WINDOW_TEXT[win]}</div></div>
     <div class="stat"><div class="v">${count(t.calls)}</div><div class="k">calls · ${count(t.tokens)} tokens</div></div>
     <div class="stat"><div class="v">${t.uses}</div><div class="k">uses in ${t.apps} app${t.apps === 1 ? "" : "s"}</div></div>
     <div class="stat"><div class="v" style="font-size:1.05rem">${top ? esc(top.label || top.category) : "—"}</div><div class="k">${top ? esc(top.project) + " · costs the most" : "no calls"}</div></div>`;
-  if (!d.uses.length) { el.innerHTML = `<div class="empty">No AI calls recorded yet.</div>`; return; }
+  const head = billedSection();
+  if (!d.uses.length) { el.innerHTML = head + `<div class="empty">No AI calls recorded yet.</div>`; return; }
   const byApp = new Map();
   for (const u of d.uses) { if (!byApp.has(u.project_id)) byApp.set(u.project_id, []); byApp.get(u.project_id).push(u); }
   const max = Math.max(0.0001, ...d.projects.map(p => p.cost));
-  el.innerHTML = d.projects.map(p => {
+  el.innerHTML = head + `<div class="small muted" style="margin:4px 2px 8px">Recorded by procmon, by app and use:</div>` + d.projects.map(p => {
     const uses = byApp.get(p.project_id) || [];
     return `<div class="card">
       <div class="u-cols">
@@ -287,6 +312,60 @@ function renderAi() {
     </div>`;
   }).join("");
   openUses.forEach(k => { if (callCache[k + win]) fillCalls(k); else loadCalls(k); });
+}
+
+// ---- billed to your keys: the providers' own reports vs procmon's records -----------------------------------------------
+function billedSection() {
+  const b = billed;
+  if (!b) return "";
+  const providers = Object.entries(b.providers || {});
+  const missing = Object.entries(b.configured || {}).filter(([, ok]) => !ok).map(([p]) => p);
+  const setup = missing.length ? `<div class="card setup">
+      <div class="u-name">See every call billed to your keys${providers.length ? " (" + missing.map(p => PROVIDER[p]).join(", ") + ")" : ""}</div>
+      <p class="small muted" style="margin:6px 0">procmon only records the apps it starts. Calls from anywhere else on the same keys
+        (a hand-run script, a terminal <code>claude</code> on the API key, birkbluff, a leaked key) only show in the providers'
+        own usage reports, and reading those takes an admin key. Add it to <code>procmon/.env</code> and restart procmon:</p>
+      ${missing.includes("anthropic") ? `<div class="small">• <b>Claude</b>: <code>ANTHROPIC_ADMIN_KEY=sk-ant-admin01-…</code> from Claude Console › Settings › Admin keys (needs an organization).</div>` : ""}
+      ${missing.includes("openai") ? `<div class="small">• <b>OpenAI</b>: <code>OPENAI_ADMIN_KEY=sk-admin-…</code> from platform.openai.com › Organization › Admin keys.</div>` : ""}
+    </div>` : "";
+  const errors = Object.entries(b.errors || {}).map(([p, e]) => `<div class="ai-warn">${esc(PROVIDER[p])}: couldn't read the usage report (${esc(e)}).</div>`).join("");
+  const cards = providers.map(([p, d]) => {
+    const w = d.windows[win] || d.windows["30d"];
+    const leak = (w.unaccounted_cost || 0) > 0.005 || w.unaccounted_tokens > 0;
+    const hourly = d.hourly.slice(-48), peak = Math.max(1, ...hourly.map(h => h.unaccounted_tokens));
+    const keys = w.keys.map(k => `<tr>
+        <td><b>${esc(k.name || (k.key_id ? k.key_id : "No key"))}</b>${k.is_procmon ? ` <span class="chip">procmon's own</span>` : ""}
+          <div class="tiny muted">${esc(k.hint || "")}${k.project ? " · " + esc(k.project) : ""}${k.status && k.status !== "active" ? " · " + esc(k.status) : ""}</div>
+          <div class="tiny muted">${esc(k.models.slice(0, 3).join(", "))}</div></td>
+        <td class="n">${k.requests != null ? count(k.requests) : "—"}</td>
+        <td class="n">${count(k.recorded_calls)}</td>
+        <td class="n">${money(k.billed_cost)}</td>
+        <td class="n">${money(k.recorded_cost)}</td>
+        <td class="n" style="${(k.unaccounted_cost || 0) > 0.005 ? "color:var(--red);font-weight:650" : ""}">${money(k.unaccounted_cost)}<div class="tiny muted">${count(k.unaccounted_tokens)} tok</div></td>
+      </tr>`).join("");
+    return `<div class="card billed">
+      <div class="u-cols"><div class="grow"><div class="u-name">Billed to your ${esc(PROVIDER[p])} keys, ${WINDOW_TEXT[win]}</div>
+        <div class="tiny muted">From ${esc(PROVIDER[p])}'s own usage report (${esc(d.cost_note)}); ${d.key_count} key${d.key_count === 1 ? "" : "s"}. Finished ${win === "24h" ? "hours" : "days"} only: the report runs ~30 minutes to a day behind.</div></div>
+        <button type="button" class="ghost sm" data-billed-refresh>Refresh</button></div>
+      <div class="lines">
+        <div><b>${money(w.billed_cost)}</b><span>billed${w.billed_cost == null ? " (no dollar figure for this range)" : ""}</span></div>
+        <div><b>${p === "anthropic" ? "—" : count(w.keys.reduce((n, k) => n + (k.requests || 0), 0))}</b><span>calls billed${p === "anthropic" ? " (Claude's report has no call count)" : ""}</span></div>
+        <div><b>${money(w.recorded_cost)}</b><span>recorded by procmon (${count(w.keys.reduce((n, k) => n + k.recorded_calls, 0) + (w.unmatched_recorded.calls || 0))} calls)</span></div>
+        <div class="${leak ? "bad" : ""}"><b>${money(w.unaccounted_cost)}</b><span>unaccounted · ${count(w.unaccounted_tokens)} tokens procmon didn't see</span></div>
+        <div><b>${money(d.windows.mtd.billed_cost)}</b><span>this month so far</span></div>
+        <div><b>${money(d.windows.last_month.billed_cost)}</b><span>last month</span></div>
+      </div>
+      <div class="small" style="font-weight:600">Unaccounted, hour by hour (last ${hourly.length}h)</div>
+      <div class="drip" title="red: hours with tokens billed that procmon didn't record">${hourly.map(h =>
+        `<i class="${h.unaccounted_tokens ? "on" : ""}" style="height:${Math.max(4, h.unaccounted_tokens / peak * 100)}%" title="${esc(new Date(h.start).toLocaleString([], {weekday: "short", hour: "numeric"}))}: ${count(h.unaccounted_tokens)} tokens unaccounted${h.unaccounted_cost != null ? " ≈ " + money(h.unaccounted_cost) : ""}"></i>`).join("")}</div>
+      <div class="tiny muted">${d.drip_hours} of ${d.hours} hours had usage procmon didn't record${d.drip_hours > d.hours * 0.6 ? ": a steady drip, something outside procmon is calling all day" : ""}.</div>
+      <h4 style="margin:12px 0 6px;font-size:0.8rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)">By key</h4>
+      <div class="keys-wrap"><table class="keys"><tr><th>Key</th><th class="n">Calls billed</th><th class="n">Calls recorded</th><th class="n">Billed</th><th class="n">Recorded</th><th class="n">Unaccounted</th></tr>${keys || `<tr><td colspan="6" class="muted">No usage in this range.</td></tr>`}</table></div>
+      ${w.unmatched_recorded.calls ? `<div class="tiny muted" style="margin-top:6px">${count(w.unmatched_recorded.calls)} recorded call${w.unmatched_recorded.calls === 1 ? "" : "s"} (${money(w.unmatched_recorded.cost)}) carry no key yet: they were made before the app restarted onto procmon's newest hook, so they count toward the totals but not toward a key.</div>` : ""}
+    </div>`;
+  }).join("");
+  const old = (b.old_hooks || []).length ? `<div class="ai-warn" style="margin:-6px 0 12px">Per-key matching is exact once these restart onto procmon's newest hook: ${esc(b.old_hooks.slice(0, 8).join(", "))}${b.old_hooks.length > 8 ? ` and ${b.old_hooks.length - 8} more` : ""}.</div>` : "";
+  return cards + (providers.length ? old : "") + errors + setup;
 }
 
 function useRow(u) {
@@ -390,6 +469,8 @@ async function post(url, body) {
 }
 
 async function aiClick(ev) {
+  const refresh = ev.target.closest("[data-billed-refresh]");
+  if (refresh) { refresh.classList.add("busy"); await loadAi("billed"); return; }
   const saveNote = ev.target.closest("[data-save-note]");
   if (saveNote) {
     const k = saveNote.dataset.saveNote, [project_id, category] = k.split("|");

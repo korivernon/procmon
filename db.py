@@ -80,6 +80,9 @@ def init_db():
         conn.execute(text(
             "ALTER TABLE procmon.ai_calls ADD COLUMN IF NOT EXISTS latency_ms INTEGER"
         ))
+        conn.execute(text(
+            "ALTER TABLE procmon.ai_calls ADD COLUMN IF NOT EXISTS key_hint VARCHAR"
+        ))
         conn.commit()
 
 

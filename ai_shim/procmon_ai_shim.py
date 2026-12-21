@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 
 POLL_SECONDS = 15
-SHIM_VERSION = 2            # 2: model switching (routes) and latency; procmon shows older ones as needing a restart
+SHIM_VERSION = 3            # 2: model switching (routes) and latency; 3: key hint. procmon flags older ones
 _AI_HOSTS = {"api.anthropic.com": "anthropic", "api.openai.com": "openai", "api.x.ai": "xai",
              "generativelanguage.googleapis.com": "google"}
 
@@ -378,8 +378,24 @@ def _route(httpx, request, provider, name):
                           content=request.content, extensions=request.extensions), target, asked)
 
 
+def _key_hint(request):
+    """The key a call is billed to, redacted the way Anthropic's Console shows it (first 16 characters ... last 4), so
+    procmon can line its records up with the providers' usage reports. A call procmon relayed is billed to procmon's
+    own key."""
+    try:
+        if request.url.path.endswith("/api/ai/relay"):
+            return "procmon:" + json.loads(request.headers.get("x-procmon-route") or "{}").get("provider", "")
+        key = request.headers.get("x-api-key") or ""
+        if not key:
+            auth = request.headers.get("authorization") or ""
+            key = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        return key[:16] + "..." + key[-4:] if len(key) > 24 else None
+    except Exception:
+        return None
+
+
 def _after(response, request, provider, name, scan_factory, started=None, routed_from=None):
-    base = {"provider": provider, "model": _request_model(request)}
+    base = {"provider": provider, "model": _request_model(request), "key_hint": _key_hint(request)}
     if routed_from:
         base["routed_from"] = routed_from
     if started is not None:
@@ -466,6 +482,7 @@ def _patch(httpx):
             response = sync_send(self, request, **kwargs)
         except Exception:
             _record(name, "error", provider=provider, model=_request_model(request), routed_from=routed_from,
+                    key_hint=_key_hint(request),
                     latency_ms=int((time.time() - started) * 1000))
             raise
         try:
@@ -497,6 +514,7 @@ def _patch(httpx):
             response = await async_send(self, request, **kwargs)
         except Exception:
             _record(name, "error", provider=provider, model=_request_model(request), routed_from=routed_from,
+                    key_hint=_key_hint(request),
                     latency_ms=int((time.time() - started) * 1000))
             raise
         try:
