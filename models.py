@@ -215,3 +215,23 @@ class AiCall(Base):
     web_searches = Column(Integer, nullable=False, default=0)
     cost = Column(Float, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    requested_model = Column(String, nullable=True)     # what the app asked for, when procmon switched the model
+    latency_ms = Column(Integer, nullable=True)
+
+
+class AiRoute(Base):
+    """One use of AI in an app (project + category; "" = every use in the project): what it is for, and the model
+    procmon answers it with instead of the one the app asks for. provider NULL = leave the app's own choice."""
+    __tablename__ = "ai_routes"
+    __table_args__ = (
+        UniqueConstraint("project_id", "category", name="uq_ai_route_project_category"),
+        {"schema": "procmon"},
+    )
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
+    project_id = Column(UUID(as_uuid=False), ForeignKey("procmon.projects.id", ondelete="CASCADE"), nullable=False)
+    category = Column(String, nullable=False, default="")
+    provider = Column(String, nullable=True)        # anthropic | openai | ahia
+    model = Column(String, nullable=True)
+    note = Column(Text, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

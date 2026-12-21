@@ -31,6 +31,7 @@ import urllib.parse
 import urllib.request
 
 POLL_SECONDS = 15
+SHIM_VERSION = 2            # 2: model switching (routes) and latency; procmon shows older ones as needing a restart
 _AI_HOSTS = {"api.anthropic.com": "anthropic", "api.openai.com": "openai", "api.x.ai": "xai",
              "generativelanguage.googleapis.com": "google"}
 
@@ -39,7 +40,7 @@ _events = collections.deque(maxlen=5000)
 _declared = set()
 _lock = threading.Lock()
 _wake = threading.Event()
-_policy = {"enabled": True, "disabled": set(), "known": False}
+_policy = {"enabled": True, "disabled": set(), "known": False, "routes": {}}
 _thread_pid = None
 _fetched = False
 
@@ -56,7 +57,8 @@ def _load_cached_policy():
     try:
         with open(_cache_path()) as f:
             saved = json.load(f)
-        _policy.update(enabled=bool(saved.get("enabled", True)), disabled=set(saved.get("disabled", [])), known=True)
+        _policy.update(enabled=bool(saved.get("enabled", True)), disabled=set(saved.get("disabled", [])), known=True,
+                       routes=saved.get("routes") if isinstance(saved.get("routes"), dict) else {})
     except Exception:
         pass
 
@@ -66,7 +68,8 @@ def _save_policy():
         os.makedirs(os.path.dirname(_cache_path()), exist_ok=True)
         tmp = "%s.%d" % (_cache_path(), os.getpid())
         with open(tmp, "w") as f:
-            json.dump({"enabled": _policy["enabled"], "disabled": sorted(_policy["disabled"])}, f)
+            json.dump({"enabled": _policy["enabled"], "disabled": sorted(_policy["disabled"]),
+                       "routes": _policy["routes"]}, f)
         os.replace(tmp, _cache_path())
     except Exception:
         pass
@@ -78,7 +81,7 @@ def _sync(timeout=5.0):
         _events.clear()
         categories = sorted(_declared)
     body = json.dumps({"project_id": _project(), "process": os.environ.get("PROCMON_AI_PROCESS", ""),
-                       "categories": categories, "events": batch}).encode()
+                       "categories": categories, "events": batch, "shim": SHIM_VERSION}).encode()
     request = urllib.request.Request(os.environ.get("PROCMON_AI_URL", "") + "/api/ai/sync", data=body, method="POST",
                                      headers={"Content-Type": "application/json",
                                               "X-Procmon-AI-Token": os.environ.get("PROCMON_AI_TOKEN", "")})
@@ -90,8 +93,10 @@ def _sync(timeout=5.0):
             _events.extendleft(reversed(batch))    # procmon is restarting or down: keep them for the next try
         return False
     if answer.get("managed"):
-        changed = (answer["enabled"], set(answer["disabled"])) != (_policy["enabled"], _policy["disabled"])
-        _policy.update(enabled=answer["enabled"], disabled=set(answer["disabled"]), known=True)
+        routes = answer.get("routes") if isinstance(answer.get("routes"), dict) else _policy["routes"]
+        changed = (answer["enabled"], set(answer["disabled"]), routes) != \
+            (_policy["enabled"], _policy["disabled"], _policy["routes"])
+        _policy.update(enabled=answer["enabled"], disabled=set(answer["disabled"]), known=True, routes=routes)
         if changed:
             _save_policy()
     return True
@@ -292,6 +297,37 @@ class _StreamScan:
             self.on_done(self.fields, self.model)
 
 
+class _BodyScan:
+    """A plain JSON answer the SDK hasn't read yet (newer SDKs send with stream=True and read afterwards): its usage is
+    read once the app has pulled the whole body through."""
+
+    def __init__(self, on_done, encoding=""):
+        self.on_done, self.parts, self.size, self.done = on_done, [], 0, False
+        self.decoder = _decoder(encoding)
+
+    def feed(self, chunk):
+        try:
+            if self.decoder is not None:
+                chunk = self.decoder(chunk)
+            if self.size < 8_000_000:
+                self.parts.append(chunk)
+                self.size += len(chunk)
+        except Exception:
+            pass
+
+    def finish(self):
+        if self.done:
+            return
+        self.done = True
+        fields, model = {}, None
+        try:
+            data = json.loads(b"".join(self.parts))
+            fields, model = _usage_fields(data.get("usage")), data.get("model")
+        except Exception:
+            pass
+        self.on_done(fields, model)
+
+
 def _blocked_response(httpx, request, name):
     # A refusal the SDKs already understand: raises their PermissionDeniedError, never retried, and lands in whatever
     # the app already does when an AI call fails.
@@ -312,14 +348,59 @@ def _before(httpx, request):
     return provider, name, None
 
 
-def _after(response, request, provider, name, scan_factory):
+def _route(httpx, request, provider, name):
+    """(request to send, provider to record, model the app asked for) when procmon switches this use's model, else
+    None. Same provider: the model is rewritten and the call goes where it was going. Another provider: the call goes
+    to procmon's /api/ai/relay, which translates it and answers in the shape the app's SDK expects."""
+    routes = _policy.get("routes") or {}
+    route = routes.get(name) or routes.get("")
+    if not route or not route.get("model") or not route.get("provider"):
+        return None
+    path = request.url.path
+    source = "anthropic" if path.endswith("/v1/messages") else "openai" if path.endswith("/chat/completions") else None
+    if source is None:
+        return None
+    body = json.loads(request.content)
+    asked = body.get("model")
+    target, model = route["provider"], route["model"]
+    if target == provider:
+        if model == asked:
+            return None
+        body["model"] = model
+        headers = [(k, v) for k, v in request.headers.multi_items() if k.lower() != "content-length"]
+        return (httpx.Request(request.method, request.url, headers=headers, content=json.dumps(body).encode(),
+                              extensions=request.extensions), target, asked)
+    headers = {"Content-Type": "application/json", "Accept": request.headers.get("accept", "application/json"),
+               "X-Procmon-AI-Token": os.environ.get("PROCMON_AI_TOKEN", ""),
+               "X-Procmon-Route": json.dumps({"source": source, "provider": target, "model": model,
+                                              "project_id": _project(), "category": name})}
+    return (httpx.Request("POST", os.environ.get("PROCMON_AI_URL", "") + "/api/ai/relay", headers=headers,
+                          content=request.content, extensions=request.extensions), target, asked)
+
+
+def _after(response, request, provider, name, scan_factory, started=None, routed_from=None):
     base = {"provider": provider, "model": _request_model(request)}
+    if routed_from:
+        base["routed_from"] = routed_from
+    if started is not None:
+        base["latency_ms"] = int((time.time() - started) * 1000)
     status = "ok" if response.status_code < 400 else "error"
     content_type = response.headers.get("content-type", "")
     if "text/event-stream" in content_type and status == "ok":
         def done(fields, model):
+            if started is not None:
+                base["latency_ms"] = int((time.time() - started) * 1000)
             _record(name, status, **dict(base, model=model or base["model"], **fields))
         scan_factory(_StreamScan(done, response.headers.get("content-encoding", "")))
+        return
+    try:
+        response.content
+    except Exception:                       # not read yet: read the usage as the app reads the body
+        def done_body(fields, model):
+            if started is not None:
+                base["latency_ms"] = int((time.time() - started) * 1000)
+            _record(name, status, **dict(base, model=model or base["model"], **fields))
+        scan_factory(_BodyScan(done_body, response.headers.get("content-encoding", "")))
         return
     fields = {}
     try:
@@ -373,15 +454,24 @@ def _patch(httpx):
             return blocked
         if not provider:
             return sync_send(self, request, **kwargs)
+        routed_from = None
+        try:
+            switched = _route(httpx, request, provider, name)
+            if switched is not None:
+                request, provider, routed_from = switched
+        except Exception:
+            pass                                            # a switch that can't be built: the call goes as written
+        started = time.time()
         try:
             response = sync_send(self, request, **kwargs)
         except Exception:
-            _record(name, "error", provider=provider, model=_request_model(request))
+            _record(name, "error", provider=provider, model=_request_model(request), routed_from=routed_from,
+                    latency_ms=int((time.time() - started) * 1000))
             raise
         try:
             def wrap(scan):
                 response.stream = _SyncTee(response.stream, scan)
-            _after(response, request, provider, name, wrap)
+            _after(response, request, provider, name, wrap, started, routed_from)
         except Exception:
             pass
         return response
@@ -395,15 +485,24 @@ def _patch(httpx):
             return blocked
         if not provider:
             return await async_send(self, request, **kwargs)
+        routed_from = None
+        try:
+            switched = _route(httpx, request, provider, name)
+            if switched is not None:
+                request, provider, routed_from = switched
+        except Exception:
+            pass                                            # a switch that can't be built: the call goes as written
+        started = time.time()
         try:
             response = await async_send(self, request, **kwargs)
         except Exception:
-            _record(name, "error", provider=provider, model=_request_model(request))
+            _record(name, "error", provider=provider, model=_request_model(request), routed_from=routed_from,
+                    latency_ms=int((time.time() - started) * 1000))
             raise
         try:
             def wrap(scan):
                 response.stream = _AsyncTee(response.stream, scan)
-            _after(response, request, provider, name, wrap)
+            _after(response, request, provider, name, wrap, started, routed_from)
         except Exception:
             pass
         return response

@@ -39,6 +39,7 @@ CACHE_READ_MULTIPLIER = 0.10
 WEB_SEARCH_COST = 0.01
 
 _seen = {}              # project_id -> {process name: last sync time}; in memory, refilled within one poll
+_shim = {}              # project_id -> {process name: shim version}; 1 = from before model switching
 _seen_lock = threading.Lock()
 _last_prune = 0.0
 
@@ -80,7 +81,8 @@ def sync(body: dict) -> dict:
         return {"managed": False}
     process = _clean(body.get("process"))
     with get_session() as db:
-        if db.query(Project.id).filter_by(id=project_id).first() is None:
+        project_name = db.query(Project.name).filter_by(id=project_id).scalar()
+        if project_name is None:
             return {"managed": False}
 
         levers = {lever.category: lever.enabled for lever in db.query(AiLever).filter_by(project_id=project_id)}
@@ -98,22 +100,41 @@ def sync(body: dict) -> dict:
             cache_write, cache_read = _int(event.get("cache_write_tokens")), _int(event.get("cache_read_tokens"))
             searches = _int(event.get("web_searches"))
             model = _clean(event.get("model"))
+            provider = _clean(event.get("provider"))
+            latency = event.get("latency_ms")
             try:
                 when = datetime.utcfromtimestamp(float(event["ts"]))
             except (KeyError, TypeError, ValueError, OverflowError, OSError):
                 when = datetime.utcnow()
             db.add(AiCall(
                 project_id=project_id, process_name=process, category=_clean(event["category"]),
-                provider=_clean(event.get("provider")), model=model, status=event["status"],
+                provider=provider, model=model, status=event["status"],
+                requested_model=_clean(event.get("routed_from")),
+                latency_ms=int(latency) if isinstance(latency, (int, float)) and 0 <= latency < 86_400_000 else None,
                 input_tokens=tokens_in, output_tokens=tokens_out, cache_write_tokens=cache_write,
                 cache_read_tokens=cache_read, web_searches=searches, created_at=when,
-                cost=cost_of(model, tokens_in, tokens_out, cache_write, cache_read, searches),
+                cost=0.0 if provider == "ahia" else cost_of(model, tokens_in, tokens_out, cache_write, cache_read, searches),
             ))
     with _seen_lock:
         _seen.setdefault(project_id, {})[process or "?"] = time.time()
+        _shim.setdefault(project_id, {})[process or "?"] = _int(body.get("shim")) or 1
     _prune_hourly()
-    return {"managed": True, "enabled": levers.get("", True),
-            "disabled": sorted(name for name, enabled in levers.items() if name and not enabled)}
+    answer = {"managed": True, "enabled": levers.get("", True),
+              "disabled": sorted(name for name, enabled in levers.items() if name and not enabled)}
+    try:
+        from procmon import ai_routes
+        answer["routes"] = ai_routes.routes_for(project_id, project_name)
+    except Exception:
+        logger.exception("ai_usage: routes for %s", project_name)    # no switch beats a failed sync
+    return answer
+
+
+def shim_versions() -> dict:
+    """project_id -> {process: shim version} for the processes that synced in the last few minutes."""
+    fresh = time.time() - 300
+    with _seen_lock:
+        return {project_id: {name: _shim.get(project_id, {}).get(name, 1) for name, at in processes.items() if at >= fresh}
+                for project_id, processes in _seen.items()}
 
 
 def _prune_hourly():

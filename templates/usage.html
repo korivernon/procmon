@@ -18,14 +18,37 @@
   .legend { display: flex; gap: 14px; margin-top: 6px; font-size: 0.78rem; color: var(--muted); flex-wrap: wrap; }
   .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
   @media (max-width: 560px) { .u-cols { flex-wrap: wrap; } .u-cols .u-bytes { text-align: left; } }
+  /* AI API breakdown */
+  .ai-use { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--border); cursor: pointer; }
+  .ai-use:first-of-type { border-top: 0; }
+  .ai-use .what { font-size: 0.84rem; color: var(--muted); margin-top: 2px; }
+  .ai-use .chips, .card > .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .ai-detail { margin: 2px 0 10px; padding: 12px; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .ai-detail h4 { margin: 12px 0 6px; font-size: 0.8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .ai-detail h4:first-child { margin-top: 0; }
+  .ai-kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px 14px; font-size: 0.86rem; }
+  .ai-kv b { display: block; font-variant-numeric: tabular-nums; }
+  .ai-kv span { color: var(--muted); font-size: 0.76rem; }
+  .ai-switch { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .ai-switch select { width: auto; min-width: 150px; max-width: 100%; }
+  .ai-note textarea { width: 100%; min-height: 54px; }
+  .ai-calls { width: 100%; border-collapse: collapse; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+  .ai-calls th, .ai-calls td { text-align: left; padding: 4px 6px; border-top: 1px solid var(--border); white-space: nowrap; }
+  .ai-calls th { color: var(--muted); font-weight: 600; border-top: 0; }
+  .ai-calls-wrap { overflow-x: auto; }
+  .ai-app-switch { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+  .ai-warn { color: var(--amber); font-size: 0.8rem; margin-top: 6px; }
 </style>
 {% endblock %}
 {% block body %}
 <div class="page-head">
   <div>
     <h1>Usage</h1>
-    <p>Data each process generates: log growth for every one, and Postgres table growth for processes tagged with
+    <p id="intro-data">Data each process generates: log growth for every one, and Postgres table growth for processes tagged with
       their tables (edit a process to tag them). Tap a row for its history.</p>
+    <p id="intro-ai" hidden>Every AI API call the apps make, by app and by use: what it's for, the models it used,
+      calls, tokens, cost and speed. Tap a use to see its calls, describe it, or switch the model procmon answers it
+      with: another Claude model, OpenAI, or ahïa. Uses that can lead to an order stay on Claude.</p>
   </div>
   <div class="actions">
     <div class="seg" id="windows">
@@ -36,7 +59,9 @@
     <div class="seg" id="groups">
       <button type="button" data-group="process" class="on">By process</button>
       <button type="button" data-group="project">By project</button>
+      <button type="button" data-group="ai">AI API</button>
     </div>
+    <a class="btn ghost sm" id="ai-csv" hidden href="#">Download CSV</a>
   </div>
 </div>
 
@@ -75,6 +100,11 @@ function byProject(list) {
 }
 
 function render() {
+  const ai = group === "ai";
+  document.getElementById("intro-data").hidden = ai;
+  document.getElementById("intro-ai").hidden = !ai;
+  document.getElementById("ai-csv").hidden = !ai;
+  if (ai) return renderAi();
   if (!rows) return;
   let logs = 0, db = 0, tagged = false;
   for (const r of rows) { logs += r.windows[win].log_bytes; if (r.db_tagged) { tagged = true; db += r.windows[win].db_bytes || 0; } }
@@ -131,6 +161,7 @@ function renderProjects(el) {
 }
 
 document.getElementById("rows").addEventListener("click", async ev => {
+  if (group === "ai") return aiClick(ev);
   const clear = ev.target.closest(".clear");
   if (clear) { ev.stopPropagation(); return clearLogs([{process_id: clear.dataset.id}], `${clear.dataset.name}'s log`, clear); }
   const all = ev.target.closest(".clear-all");
@@ -202,10 +233,205 @@ function seg(id, set) {
     set(b); render();
   }));
 }
-seg("windows", b => { win = b.dataset.window; });
-seg("groups", b => { group = b.dataset.group; });
+seg("windows", b => { win = b.dataset.window; if (group === "ai" && !ai[win]) loadAi(); });
+seg("groups", b => { group = b.dataset.group; if (group === "ai") loadAi(); });
+
+// ---- AI API breakdown ------------------------------------------------------------------------------------------------
+let ai = {}, aiModels = null;
+const openUses = new Set(), callCache = {};
+const useKey = u => u.project_id + "|" + u.category;
+const money = v => v == null ? "—" : v >= 100 ? "$" + v.toFixed(0) : v >= 1 ? "$" + v.toFixed(2) : v > 0 ? "$" + v.toFixed(3) : "$0";
+const count = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "k" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
+const ms = v => v == null ? "—" : v >= 60000 ? (v / 60000).toFixed(1) + " min" : v >= 1000 ? (v / 1000).toFixed(1) + " s" : v + " ms";
+const PROVIDER = {anthropic: "Claude", openai: "OpenAI", ahia: "ahïa"};
+const routeText = r => r ? `${PROVIDER[r.provider] || r.provider} · ${r.model}` : "";
+
+async function loadAi(force) {
+  try {
+    const [res, mres] = await Promise.all([fetch(`/api/ai/uses?window=${win}`), aiModels ? null : fetch("/api/ai/models")]);
+    if (res.ok) ai[win] = await res.json();
+    if (mres && mres.ok) aiModels = await mres.json();
+    // The 30-second refresh mustn't wipe a description being typed or a model being picked.
+    const busy = document.activeElement && document.activeElement.matches("#rows textarea, #rows select");
+    if (group === "ai" && (force || !busy)) render();
+  } catch (e) { /* next tick */ }
+}
+
+function renderAi() {
+  const d = ai[win], el = document.getElementById("rows");
+  document.getElementById("ai-csv").href = `/api/ai/uses.csv?window=${win}`;
+  if (!d) { el.innerHTML = `<div class="empty">Loading…</div>`; if (!ai[win]) loadAi(); return; }
+  const t = d.total, top = d.uses.find(u => u.calls);
+  document.getElementById("total").innerHTML = `
+    <div class="stat"><div class="v">${money(t.cost)}</div><div class="k">AI API spend, last ${win}</div></div>
+    <div class="stat"><div class="v">${count(t.calls)}</div><div class="k">calls · ${count(t.tokens)} tokens</div></div>
+    <div class="stat"><div class="v">${t.uses}</div><div class="k">uses in ${t.apps} app${t.apps === 1 ? "" : "s"}</div></div>
+    <div class="stat"><div class="v" style="font-size:1.05rem">${top ? esc(top.label || top.category) : "—"}</div><div class="k">${top ? esc(top.project) + " · costs the most" : "no calls"}</div></div>`;
+  if (!d.uses.length) { el.innerHTML = `<div class="empty">No AI calls recorded yet.</div>`; return; }
+  const byApp = new Map();
+  for (const u of d.uses) { if (!byApp.has(u.project_id)) byApp.set(u.project_id, []); byApp.get(u.project_id).push(u); }
+  const max = Math.max(0.0001, ...d.projects.map(p => p.cost));
+  el.innerHTML = d.projects.map(p => {
+    const uses = byApp.get(p.project_id) || [];
+    return `<div class="card">
+      <div class="u-cols">
+        <div class="grow"><div class="u-name">${esc(p.project)}</div>
+          <div class="tiny muted">${p.uses} use${p.uses === 1 ? "" : "s"}${p.reporting.length ? " · reporting: " + esc(p.reporting.join(", ")) : ""}</div>
+          <div class="share"><i style="width:${p.cost / max * 100}%"></i></div></div>
+        <div class="u-bytes"><b>${money(p.cost)}</b><div class="tiny muted">${count(p.calls)} calls · ${count(p.tokens)} tok</div></div>
+      </div>
+      ${p.route ? `<div class="chips" style="margin-top:8px"><span class="chip accent">Whole app → ${esc(routeText(p.route))}</span></div>` : ""}
+      ${p.needs_restart.length ? `<div class="ai-warn">Switches reach ${esc(p.needs_restart.join(", "))} after ${p.needs_restart.length === 1 ? "it restarts" : "they restart"} (still running procmon's older hook).</div>` : ""}
+      <div style="margin-top:6px">${uses.map(useRow).join("")}</div>
+      <div class="ai-app-switch">${switchForm({project_id: p.project_id, category: "", claude_only: p.claude_only, route: p.route}, "Every use in " + p.project)}</div>
+    </div>`;
+  }).join("");
+  openUses.forEach(k => { if (callCache[k + win]) fillCalls(k); else loadCalls(k); });
+}
+
+function useRow(u) {
+  const k = useKey(u), open = openUses.has(k);
+  const models = u.models.map(m => `<span class="chip">${esc(m.model)} · ${count(m.calls)}</span>`).join("");
+  const chips = [
+    u.route ? `<span class="chip accent">→ ${esc(routeText(u.route))}</span>` : "",
+    u.claude_only ? `<span class="chip" title="${esc(u.claude_only)}">stays on Claude</span>` : "",
+    u.errors ? `<span class="chip red">${u.errors} error${u.errors === 1 ? "" : "s"}</span>` : "",
+    u.blocked ? `<span class="chip amber">${u.blocked} blocked</span>` : "",
+    u.unpriced ? `<span class="chip amber" title="no list price known for this model">${u.unpriced} unpriced</span>` : "",
+  ].join("");
+  return `<div class="ai-use" data-use="${esc(k)}">
+      <div class="grow">
+        <div class="u-name">${esc(u.label || u.category)}${u.label ? ` <span class="tiny muted">${esc(u.category)}</span>` : ""}</div>
+        <div class="what">${u.what ? esc(u.what) : `<i>Not described yet: tap to add what it's for.</i>`}</div>
+        <div class="chips">${models}${chips}</div>
+      </div>
+      <div class="u-bytes"><b>${money(u.cost)}</b><div class="tiny muted">${count(u.calls)} calls${u.p50_ms != null ? " · " + ms(u.p50_ms) : ""}</div>
+        <div class="tiny muted">${u.last_at ? pm.ago(u.last_at) : "—"}</div></div>
+    </div>
+    ${open ? detail(u) : ""}`;
+}
+
+function detail(u) {
+  const k = useKey(u);
+  return `<div class="ai-detail" data-detail="${esc(k)}">
+    <h4>What it's for</h4>
+    <div class="ai-note"><textarea data-note="${esc(k)}" placeholder="What this call does in ${esc(u.project)}">${esc(u.note || "")}</textarea>
+      <div class="row" style="margin-top:6px;gap:8px;align-items:center"><button type="button" class="sm" data-save-note="${esc(k)}">Save description</button>
+      ${u.documented_by === "pomtrader" && !u.note ? `<span class="tiny muted">Shown above from pomtrader's AI job list until you write your own.</span>` : ""}</div></div>
+    <h4>Numbers, last ${win}</h4>
+    <div class="ai-kv">
+      <div><b>${count(u.calls)}</b><span>calls</span></div>
+      <div><b>${money(u.cost)}</b><span>cost${u.unpriced ? ` (${u.unpriced} unpriced)` : ""}</span></div>
+      <div><b>${count(u.tokens_in)}</b><span>tokens in (incl. cache)</span></div>
+      <div><b>${count(u.tokens_out)}</b><span>tokens out</span></div>
+      <div><b>${u.calls ? money(u.cost / u.calls) : "—"}</b><span>per call</span></div>
+      <div><b>${ms(u.p50_ms)}</b><span>median time</span></div>
+      <div><b>${u.errors} / ${u.blocked}</b><span>errors / blocked</span></div>
+      <div><b>${u.switched}</b><span>calls switched by procmon</span></div>
+      <div><b>${esc(u.processes.join(", ") || "—")}</b><span>process</span></div>
+      <div><b>${u.first_at ? new Date(u.first_at).toLocaleDateString() : "—"}</b><span>first call in window</span></div>
+    </div>
+    <h4>Model</h4>
+    ${switchForm(u, null)}
+    <h4>Recent calls</h4>
+    <div class="ai-calls-wrap" id="calls-${esc(k)}"><div class="small muted">Loading…</div></div>
+  </div>`;
+}
+
+function switchForm(u, title) {
+  const k = useKey(u), r = u.route || {};
+  const providers = u.claude_only ? ["anthropic"] : ["anthropic", "openai", "ahia"];
+  const opts = [`<option value="">${title ? "Each use as set below" : "As the app asks"}</option>`]
+    .concat(providers.map(p => `<option value="${p}" ${r.provider === p ? "selected" : ""}>${esc(aiModels?.[p]?.label || PROVIDER[p])}</option>`));
+  return `${title ? `<div class="small" style="font-weight:600;margin-bottom:6px">${esc(title)}</div>` : ""}
+    <div class="ai-switch" data-switch="${esc(k)}">
+      <select data-provider>${opts.join("")}</select>
+      <select data-model ${r.provider ? "" : "hidden"}>${modelOptions(r.provider, r.model)}</select>
+      <button type="button" class="sm primary" data-save-route>Save</button>
+    </div>
+    <div class="tiny muted" data-model-note style="margin-top:4px">${esc(modelNote(r.provider))}</div>
+    ${u.claude_only ? `<div class="tiny muted" style="margin-top:4px">Stays on Claude: ${esc(u.claude_only)}. A different Claude model is fine.</div>` : ""}`;
+}
+
+function modelOptions(provider, current) {
+  const list = (provider && aiModels?.[provider]?.models) || [];
+  const all = current && !list.includes(current) ? [current, ...list] : list;
+  return all.map(m => `<option ${m === current ? "selected" : ""}>${esc(m)}</option>`).join("") || `<option value="">no models available</option>`;
+}
+const modelNote = p => (p && aiModels?.[p]?.note) || (p === "ahia" ? "ahïa runs on your server's CPU: expect minutes, not seconds, on long prompts." : "");
+
+async function loadCalls(k) {
+  const [project_id, category] = k.split("|");
+  try {
+    const res = await fetch(`/api/ai/uses/calls?project_id=${encodeURIComponent(project_id)}&category=${encodeURIComponent(category)}`);
+    callCache[k + win] = (await res.json()).calls;
+  } catch (e) { callCache[k + win] = null; }
+  fillCalls(k);
+}
+
+function fillCalls(k) {
+  const el = document.getElementById("calls-" + k);
+  if (!el) return;
+  const calls = callCache[k + win];
+  if (!calls) { el.innerHTML = `<div class="small muted">Couldn't load the calls.</div>`; return; }
+  if (!calls.length) { el.innerHTML = `<div class="small muted">No calls yet.</div>`; return; }
+  el.innerHTML = `<table class="ai-calls"><tr><th>When</th><th>Model</th><th>Status</th><th>In</th><th>Out</th><th>Cost</th><th>Time</th><th>Process</th></tr>
+    ${calls.map(c => `<tr><td>${new Date(c.created_at).toLocaleString([], {month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit"})}</td>
+      <td>${esc(c.model || "?")}${c.requested_model ? ` <span class="muted">(asked ${esc(c.requested_model)})</span>` : ""}</td>
+      <td>${c.status === "ok" ? "ok" : `<span style="color:var(--${c.status === "error" ? "red" : "amber"})">${esc(c.status)}</span>`}</td>
+      <td>${count(c.input_tokens + c.cache_read_tokens + c.cache_write_tokens)}</td><td>${count(c.output_tokens)}</td>
+      <td>${c.provider === "ahia" ? "$0" : money(c.cost)}</td><td>${ms(c.latency_ms)}</td><td>${esc(c.process_name || "")}</td></tr>`).join("")}</table>`;
+}
+
+async function post(url, body) {
+  const res = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+}
+
+async function aiClick(ev) {
+  const saveNote = ev.target.closest("[data-save-note]");
+  if (saveNote) {
+    const k = saveNote.dataset.saveNote, [project_id, category] = k.split("|");
+    const note = document.querySelector(`textarea[data-note="${CSS.escape(k)}"]`).value;
+    try { await post("/api/ai/uses/note", {project_id, category, note}); pm.toast("Saved"); await loadAi(true); }
+    catch (e) { pm.toast(`Couldn't save: ${e.message}`, true); }
+    return;
+  }
+  const save = ev.target.closest("[data-save-route]");
+  if (save) {
+    const box = save.closest("[data-switch]"), k = box.dataset.switch, [project_id, category] = k.split("|");
+    const provider = box.querySelector("[data-provider]").value, model = box.querySelector("[data-model]").value;
+    if (provider && !model) return pm.toast("Pick a model first", true);
+    save.classList.add("busy");
+    try {
+      await post("/api/ai/uses/route", {project_id, category, provider: provider || null, model: provider ? model : null});
+      pm.toast(provider ? `Switched to ${PROVIDER[provider]} · ${model}. Apps pick it up within 15 seconds.` : "Back to what the app asks for");
+      await loadAi(true);
+    } catch (e) { pm.toast(`Couldn't switch: ${e.message}`, true); }
+    save.classList.remove("busy");
+    return;
+  }
+  if (ev.target.closest(".ai-detail, .ai-switch, .ai-app-switch, select, textarea, button, a")) return;
+  const row = ev.target.closest("[data-use]");
+  if (row) {
+    const k = row.dataset.use;
+    if (openUses.has(k)) openUses.delete(k); else { openUses.add(k); }
+    render();
+  }
+}
+
+document.getElementById("rows").addEventListener("change", ev => {
+  const sel = ev.target.closest("[data-provider]");
+  if (!sel) return;
+  const box = sel.closest("[data-switch]"), model = box.querySelector("[data-model]");
+  model.hidden = !sel.value;
+  model.innerHTML = modelOptions(sel.value, null);
+  box.parentElement.querySelector("[data-model-note]").textContent = modelNote(sel.value);
+});
 
 async function load() {
+  if (group === "ai") return loadAi();
   try {
     const res = await fetch("{{ url_for('api_usage_summary') }}");
     if (res.ok) { rows = await res.json(); render(); }

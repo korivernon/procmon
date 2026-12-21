@@ -110,6 +110,7 @@ from procmon import claude_usage
 from procmon import emailer
 from procmon import machine
 from procmon import native
+from procmon import ai_routes
 from procmon import nodes
 from procmon import park
 from procmon import photon_client
@@ -355,6 +356,7 @@ def _login_check(username: str, password: str, pin: str) -> tuple:
 
 
 native.register(app, _login_check)    # the iPhone app: /api/app/* and app tokens on every /api/* route
+ai_routes.register(app)                # AI API breakdown on Usage, model switching, /api/ai/relay
 
 
 @app.route("/login", methods=["GET", "POST"])
