@@ -10,6 +10,7 @@ an admin key, what the providers billed that nobody reported. A call with no kno
 so an unknown model can't slip under the limit."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import signal
@@ -21,7 +22,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import psutil
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 from sqlalchemy import text
 
 from procmon.auth import login_required
@@ -35,6 +36,8 @@ ET = ZoneInfo("America/New_York")
 UNPRICED = (5.00, 25.00)                    # USD per million tokens in, out
 CLOUD = ("anthropic", "openai", "xai", "google")
 CHECK_SECONDS = 60
+LIMIT_FILE = Path.home() / ".config" / "procmon" / "ai_limit.json"
+LOWEST, HIGHEST = 1, 500
 DEVELOPMENT = Path.home() / "Development"
 WATCH_FILE = "procmon_ai_watch.pth"
 OUTSIDE = Path(__file__).resolve().parent / "ai_shim" / "outside.py"
@@ -45,11 +48,33 @@ _scripts = {}                               # pid -> {"script", "started", "call
 
 
 def limit() -> float:
+    """Dollars a day: what the owner set on the page or in the app, else PROCMON_AI_DAILY_LIMIT, else 10."""
+    for read in (lambda: json.loads(LIMIT_FILE.read_text())["limit"], lambda: os.environ["PROCMON_AI_DAILY_LIMIT"]):
+        try:
+            value = float(read())
+            if LOWEST <= value <= HIGHEST:
+                return value
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return 10.0
+
+
+def set_limit(value) -> float:
+    """Raises ValueError with words for the owner. Lowering it below what today has cost turns AI off right away;
+    raising it doesn't turn AI back on by itself."""
     try:
-        value = float(os.environ.get("PROCMON_AI_DAILY_LIMIT", "10"))
-        return value if value > 0 else 10.0
-    except ValueError:
-        return 10.0
+        value = round(float(value), 2)
+    except (TypeError, ValueError):
+        raise ValueError("Enter a dollar amount.") from None
+    if isinstance(value, bool) or not LOWEST <= value <= HIGHEST:       # NaN fails this too
+        raise ValueError("Enter an amount from $%g to $%g." % (LOWEST, HIGHEST))
+    LIMIT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = LIMIT_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"limit": value, "set_at": datetime.now(timezone.utc).isoformat()}))
+    os.replace(tmp, LIMIT_FILE)
+    log.info("tripwire: the owner set the daily AI limit to $%.2f", value)
+    check()
+    return value
 
 
 def day_start() -> datetime:
@@ -359,6 +384,16 @@ def api_status():
 @login_required
 def api_resume():
     return jsonify(resume())
+
+
+@bp.route("/api/ai/tripwire/limit", methods=["POST"])
+@login_required
+def api_limit():
+    try:
+        set_limit((request.get_json(silent=True) or {}).get("limit"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify(status())
 
 
 def register(app) -> None:

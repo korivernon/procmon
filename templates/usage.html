@@ -51,6 +51,27 @@
   .keys th { color: var(--muted); font-weight: 600; border-top: 0; white-space: nowrap; }
   .keys td.n { text-align: right; white-space: nowrap; }
   .keys-wrap { overflow-x: auto; }
+  /* Call log */
+  .log-bars { display: flex; align-items: flex-end; gap: 3px; height: 120px; margin-top: 10px; }
+  .log-bars button { flex: 1; min-width: 0; min-height: 0; gap: 0; box-shadow: none; overflow: hidden; height: 100%; padding: 0; border: 0; border-radius: 3px; background: none; display: flex; flex-direction: column; justify-content: flex-end; }
+  .log-bars button:hover { background: var(--sunken); }
+  .log-bars button.on { background: var(--accent-soft); outline: 1px solid var(--accent); }
+  .log-bars i { display: block; width: 100%; flex: none; }
+  .log-bars i:first-child { border-radius: 2px 2px 0 0; }
+  .log-x { display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--muted); margin-top: 4px; }
+  .log-whole { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: var(--track); margin: 10px 0; }
+  .log-apps { display: flex; flex-wrap: wrap; gap: 6px; }
+  .log-apps button { font-size: 0.8rem; padding: 4px 10px; font-weight: 500; }
+  .log-apps button.on { border-color: var(--accent); background: var(--accent-soft); }
+  .log-apps b { font-variant-numeric: tabular-nums; }
+  .log-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+  .log-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 130px; gap: 12px; padding: 9px 0; border-top: 1px solid var(--border); cursor: pointer; }
+  .log-row .when, .log-row .cost { font-variant-numeric: tabular-nums; }
+  .log-row .cost { text-align: right; }
+  .log-row .share { margin-left: auto; max-width: 90px; }
+  .log-row .share i { min-width: 1px; }
+  .log-more { padding: 10px; margin: 0 0 8px; background: var(--sunken); border-radius: var(--radius-sm); }
+  @media (max-width: 560px) { .log-row { grid-template-columns: 62px minmax(0, 1fr) 84px; gap: 8px; } }
   .setup code { font-size: 0.8rem; }
 </style>
 {% endblock %}
@@ -61,7 +82,7 @@
     <p id="intro-data">Data each process generates: log growth for every one, and Postgres table growth for processes tagged with
       their tables (edit a process to tag them). Tap a row for its history.</p>
     <p id="intro-ai" hidden>Every AI API call the apps make, by app and by use: what it's for, the models it used,
-      calls, tokens, cost and speed. Tap a use to see its calls, describe it, or switch the model procmon answers it
+      calls, tokens, cost and speed. <b>Call log</b> lists every call one by one. Tap a use to see its calls, describe it, or switch the model procmon answers it
       with: another Claude model, OpenAI, or ahïa. Uses that can lead to an order stay on Claude.</p>
   </div>
   <div class="actions">
@@ -76,6 +97,7 @@
       <button type="button" data-group="process" class="on">By process</button>
       <button type="button" data-group="project">By project</button>
       <button type="button" data-group="ai">AI API</button>
+      <button type="button" data-group="calls">Call log</button>
     </div>
     <a class="btn ghost sm" id="ai-csv" hidden href="#">Download CSV</a>
   </div>
@@ -116,7 +138,7 @@ function byProject(list) {
 }
 
 function render() {
-  const ai = group === "ai";
+  const log = group === "calls", ai = group === "ai" || log;
   document.querySelectorAll("#windows .ai-only").forEach(b => b.hidden = !ai);
   if (!ai && !WINDOWS.includes(win)) {               // the month ranges are AI-only
     win = "30d";
@@ -125,6 +147,7 @@ function render() {
   document.getElementById("intro-data").hidden = ai;
   document.getElementById("intro-ai").hidden = !ai;
   document.getElementById("ai-csv").hidden = !ai;
+  if (log) return renderLog();
   if (ai) return renderAi();
   if (!rows) return;
   let logs = 0, db = 0, tagged = false;
@@ -182,6 +205,7 @@ function renderProjects(el) {
 }
 
 document.getElementById("rows").addEventListener("click", async ev => {
+  if (group === "calls") return logClick(ev);
   if (group === "ai") return aiClick(ev);
   const clear = ev.target.closest(".clear");
   if (clear) { ev.stopPropagation(); return clearLogs([{process_id: clear.dataset.id}], `${clear.dataset.name}'s log`, clear); }
@@ -254,7 +278,7 @@ function seg(id, set) {
     set(b); render();
   }));
 }
-seg("windows", b => { win = b.dataset.window; if (group === "ai" && !ai[win]) loadAi(); });
+seg("windows", b => { win = b.dataset.window; logState.error = ""; if (group === "ai" && !ai[win]) loadAi(); });
 seg("groups", b => { group = b.dataset.group; if (group === "ai") loadAi(); });
 
 // ---- AI API breakdown ------------------------------------------------------------------------------------------------
@@ -262,7 +286,7 @@ let ai = {}, aiModels = null, billed = null;
 const WINDOW_TEXT = {"24h": "last 24h", "7d": "last 7 days", "30d": "last 30 days", mtd: "this month", last_month: "last month"};
 const openUses = new Set(), callCache = {};
 const useKey = u => u.project_id + "|" + u.category;
-const money = v => v == null ? "—" : v >= 100 ? "$" + v.toFixed(0) : v >= 1 ? "$" + v.toFixed(2) : v > 0 ? "$" + v.toFixed(3) : "$0";
+const money = v => v == null ? "—" : v >= 100 ? "$" + v.toFixed(0) : v >= 1 ? "$" + v.toFixed(2) : v >= 0.001 ? "$" + v.toFixed(3) : v > 0 ? "<$0.001" : "$0";
 const count = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "k" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
 const ms = v => v == null ? "—" : v >= 60000 ? (v / 60000).toFixed(1) + " min" : v >= 1000 ? (v / 1000).toFixed(1) + " s" : v + " ms";
 const PROVIDER = {anthropic: "Claude", openai: "OpenAI", ahia: "ahïa"};
@@ -322,8 +346,8 @@ function billedSection() {
   const missing = Object.entries(b.configured || {}).filter(([, ok]) => !ok).map(([p]) => p);
   const setup = missing.length ? `<div class="card setup">
       <div class="u-name">See every call billed to your keys${providers.length ? " (" + missing.map(p => PROVIDER[p]).join(", ") + ")" : ""}</div>
-      <p class="small muted" style="margin:6px 0">procmon only records the apps it starts. Calls from anywhere else on the same keys
-        (a hand-run script, a terminal <code>claude</code> on the API key, birkbluff, a leaked key) only show in the providers'
+      <p class="small muted" style="margin:6px 0">procmon records its apps and the Python scripts run on this Mac. Calls from anywhere else on the same keys
+        (a terminal <code>claude</code> on the API key, birkbluff, a leaked key) only show in the providers'
         own usage reports, and reading those takes an admin key. Add it to <code>procmon/.env</code> and restart procmon:</p>
       ${missing.includes("anthropic") ? `<div class="small">• <b>Claude</b>: <code>ANTHROPIC_ADMIN_KEY=sk-ant-admin01-…</code> from Claude Console › Settings › Admin keys (needs an organization).</div>` : ""}
       ${missing.includes("openai") ? `<div class="small">• <b>OpenAI</b>: <code>OPENAI_ADMIN_KEY=sk-admin-…</code> from platform.openai.com › Organization › Admin keys.</div>` : ""}
@@ -511,7 +535,110 @@ document.getElementById("rows").addEventListener("change", ev => {
   box.parentElement.querySelector("[data-model-note]").textContent = modelNote(sel.value);
 });
 
+// ---- call log: every call, when, what, where from, its cost and its share of the whole ------------------------------------
+const logState = {data: null, app: "", slot: null, sort: "recent", open: new Set(), asked: 0, error: ""};
+const LOG_COLORS = ["#4f7cff", "#e0912f", "#2fa36b", "#b565d8", "#d9534f", "#2aa5b8", "#8a8f3c", "#8b93a7"];
+const pct = v => v == null ? "—" : v === 0 ? "0%" : v < 0.1 ? "<0.1%" : v < 10 ? v.toFixed(1) + "%" : Math.round(v) + "%";
+function logUrl(path, extra) {
+  const q = new URLSearchParams({window: win, sort: logState.sort, ...extra});
+  if (logState.app) q.set("project_id", logState.app);
+  if (logState.slot) { q.set("start", logState.slot.start); q.set("end", logState.slot.end); }
+  return `${path}?${q}`;
+}
+async function loadLog(more) {
+  const mine = ++logState.asked, d = logState.data;
+  try {
+    const res = await fetch(logUrl("/api/ai/log", more ? {offset: d.calls.length, asof: d.asof} : {}));
+    if (!res.ok) throw new Error("procmon answered " + res.status);
+    const next = await res.json();
+    if (mine !== logState.asked || next.window !== win) return;      // a newer choice is on its way
+    if (more) { d.calls.push(...next.calls); d.more = next.more; } else logState.data = next;
+    logState.error = "";
+  } catch (e) { if (mine !== logState.asked) return; logState.error = e.message; }
+  if (group === "calls") render();
+}
+function pickLog(change) { Object.assign(logState, change); logState.open.clear(); loadLog(); }
+function renderLog() {
+  const el = document.getElementById("rows"), d = logState.data;
+  document.getElementById("ai-csv").href = logUrl("/api/ai/log.csv", {});
+  if (!d || d.window !== win) {
+    document.getElementById("total").innerHTML = "";
+    el.innerHTML = logState.error ? `<div class="empty">Couldn't load the calls: ${esc(logState.error)}</div>` : `<div class="empty">Loading…</div>`;
+    if (!logState.error && logState.want !== win) { logState.want = win; logState.slot = null; logState.app = ""; loadLog(); }
+    return;
+  }
+  logState.want = win;
+  const color = new Map(d.by_app.map((a, i) => [a.project_id, LOG_COLORS[Math.min(i, LOG_COLORS.length - 1)]]));
+  const at = t => new Date(t * 1000), hour = t => at(t).toLocaleTimeString([], {hour: "numeric"}),
+        day = t => at(t).toLocaleDateString([], {month: "short", day: "numeric"}), slotName = s => d.hourly ? `${day(s.start)}, ${hour(s.start)} to ${hour(s.end)}` : day(s.start);
+  const peak = Math.max(1e-9, ...d.slots.map(s => s.cost)), busiest = d.slots.reduce((a, b) => b.cost > a.cost ? b : a, d.slots[0]);
+  document.getElementById("total").innerHTML = `
+    <div class="stat"><div class="v">${money(d.total.cost)}</div><div class="k">spent, ${WINDOW_TEXT[win]}</div></div>
+    <div class="stat"><div class="v">${count(d.total.calls)}</div><div class="k">calls${d.total.unpriced ? ` · ${d.total.unpriced} with no known price` : ""}</div></div>
+    <div class="stat"><div class="v">${d.total.calls ? money(d.total.cost / d.total.calls) : "—"}</div><div class="k">average per call</div></div>
+    <div class="stat"><div class="v" style="font-size:1.05rem">${busiest && busiest.cost ? esc(slotName(busiest)) : "—"}</div><div class="k">${busiest && busiest.cost ? money(busiest.cost) + " · most expensive " + (d.hourly ? "hour" : "day") : "nothing spent"}</div></div>`;
+  const bars = d.slots.map((s, i) => `<button type="button" data-slot="${i}" class="${logState.slot && logState.slot.start === s.start ? "on" : ""}"
+      aria-label="${esc(slotName(s))}: ${money(s.cost)}, ${s.calls} calls" title="${esc(slotName(s))}: ${money(s.cost)}, ${s.calls} calls">${
+      Object.entries(s.apps).sort((a, b) => a[1] - b[1]).map(([p, c]) => `<i style="height:${c / peak * 100}%;background:${color.get(p) || LOG_COLORS[7]}"></i>`).join("")}</button>`).join("");
+  const whole = d.by_app.filter(a => a.cost > 0).map(a => `<i style="width:${a.share}%;background:${color.get(a.project_id)}" title="${esc(a.app)} ${pct(a.share)}"></i>`).join("");
+  const filtered = logState.app || logState.slot;
+  const rows = d.calls.map(c => {
+    const when = new Date(c.at), open = logState.open.has(c.id);
+    return `<div class="log-row" data-call="${c.id}" role="button" tabindex="0" aria-expanded="${open}">
+      <div class="when small">${when.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}<div class="tiny muted">${when.toLocaleDateString([], {month: "short", day: "numeric"})}</div></div>
+      <div><div class="u-name">${esc(c.use || "Unlabeled")}</div>
+        <div class="tiny muted"><span class="sw" style="background:${color.get(c.project_id) || LOG_COLORS[7]}"></span>${esc(c.app)}${c.where ? " · " + esc(c.where) : ""}${c.by_hand ? ` <span class="chip amber">run by hand</span>` : ""}</div>
+        <div class="tiny muted">${esc(c.model || "unknown model")}${c.status !== "ok" ? ` <span class="chip ${c.status === "error" ? "red" : "amber"}">${esc(c.status)}</span>` : ""}</div></div>
+      <div class="cost"><b>${c.cost == null ? (c.status === "ok" ? "no price" : "—") : c.cost === 0 ? "$0" : money(c.cost)}</b>
+        <div class="tiny muted">${c.cost == null ? "" : pct(c.share) + " of total"}</div><div class="share"><i style="width:${c.share || 0}%"></i></div></div>
+    </div>${open ? `<div class="log-more"><div class="ai-kv">
+        <div><b>${esc(when.toLocaleString([], {dateStyle: "medium", timeStyle: "medium"}))}</b><span>when</span></div>
+        <div><b>${esc(c.app)}${c.where ? " · " + esc(c.where) : ""}</b><span>${c.by_hand ? "where from (a script procmon didn't start)" : "where from"}</span></div>
+        <div><b>${count(c.tokens_in)}</b><span>tokens in${c.cached ? `, ${count(c.cached)} cached` : ""}</span></div>
+        <div><b>${count(c.tokens_out)}</b><span>tokens out</span></div>
+        <div><b>${ms(c.ms)}</b><span>took</span></div>
+        ${c.web_searches ? `<div><b>${c.web_searches}</b><span>web searches</span></div>` : ""}
+        ${c.asked ? `<div><b>${esc(c.asked)}</b><span>model the app asked for</span></div>` : ""}
+        ${c.key ? `<div><b style="overflow-wrap:anywhere">${esc(c.key)}</b><span>key</span></div>` : ""}
+      </div>${c.what ? `<div class="small" style="margin-top:8px">${esc(c.what)}</div>` : ""}</div>` : ""}`;
+  }).join("");
+  el.innerHTML = `<div class="card">
+      <div class="u-name">When it was spent</div>
+      <div class="tiny muted">${logState.slot ? esc(slotName(logState.slot)) + ". Tap it again to see everything." : `Tap ${d.hourly ? "an hour" : "a day"} to see its calls.`}</div>
+      <div class="log-bars">${bars}</div>
+      <div class="log-x"><span>${d.hourly ? hour(d.slots[0].start) : day(d.slots[0].start)}</span><span>${money(peak < 1e-6 ? 0 : peak)} at the peak</span><span>${d.hourly ? "now" : day(d.slots.at(-1).start)}</span></div>
+      <div class="u-name" style="margin-top:14px">Share of the total</div>
+      <div class="log-whole">${whole}</div>
+      <div class="log-apps">${d.by_app.map(a => `<button type="button" class="ghost ${logState.app === a.project_id ? "on" : ""}" aria-pressed="${logState.app === a.project_id}" data-app="${a.project_id}"><span class="sw" style="background:${color.get(a.project_id)}"></span>${esc(a.app)} <b>${pct(a.share)}</b> <span class="muted">${money(a.cost)}</span></button>`).join("")}</div>
+    </div>
+    <div class="card">
+      <div class="log-head"><div><div class="u-name">${count(d.matched.calls)} call${d.matched.calls === 1 ? "" : "s"}${filtered ? ` · ${money(d.matched.cost)}, ${pct(d.matched.share)} of the total` : ""}</div>
+          ${filtered ? `<button type="button" class="ghost sm" data-log-clear>Show all</button>` : ""}</div>
+        <div class="seg"><button type="button" data-sort="recent" class="${logState.sort === "recent" ? "on" : ""}">Newest</button><button type="button" data-sort="cost" class="${logState.sort === "cost" ? "on" : ""}">Most expensive</button></div></div>
+      ${rows || `<div class="empty">No calls here.</div>`}
+      ${d.more ? `<button type="button" class="ghost" data-log-more style="width:100%;margin-top:10px">Show more</button>` : ""}
+      ${logState.error ? `<div class="ai-warn">Couldn't refresh: ${esc(logState.error)}</div>` : ""}
+    </div>
+    <div class="tiny muted" style="margin:4px 2px">Counts your apps and the Python scripts run on this Mac. Scripts run by hand are counted from December 26.</div>`;
+}
+function logClick(ev) {
+  const hit = s => ev.target.closest(s), slot = hit("[data-slot]"), app = hit("[data-app]"), sort = hit("[data-sort]"), row = hit("[data-call]");
+  if (slot) { const s = logState.data.slots[slot.dataset.slot]; pickLog({slot: logState.slot && logState.slot.start === s.start ? null : s}); }
+  else if (app) pickLog({app: logState.app === app.dataset.app ? "" : app.dataset.app});
+  else if (sort) pickLog({sort: sort.dataset.sort});
+  else if (hit("[data-log-clear]")) pickLog({slot: null, app: ""});
+  else if (hit("[data-log-more]")) loadLog(true);
+  else if (row) { const id = row.dataset.call; logState.open.has(id) ? logState.open.delete(id) : logState.open.add(id); render(); }
+}
+document.getElementById("rows").addEventListener("keydown", ev => {
+  if (group === "calls" && (ev.key === "Enter" || ev.key === " ") && ev.target.matches("[data-call]")) {
+    const id = ev.target.dataset.call; ev.preventDefault(); logClick(ev); document.querySelector(`[data-call="${id}"]`)?.focus();
+  }
+});
+
 async function load() {
+  // The refresh leaves a list that's been extended, or a row being read, where it is.
+  if (group === "calls") { if (!logState.open.size && !(logState.data && logState.data.calls.length > 100)) { logState.error = ""; loadLog(); } return; }
   if (group === "ai") return loadAi();
   try {
     const res = await fetch("{{ url_for('api_usage_summary') }}");

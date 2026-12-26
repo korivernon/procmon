@@ -28,3 +28,6 @@ Screenshots: `docs/ios-*.png`.
 **Usage › AI API** (12/26): spend by app and use, the model each use gets, and what the providers billed. **Today's limit** there is
 the daily AI spending limit (`tripwire.py`); once passed, the AI tab leads with what spent it and *Turn AI back on*. A yellow
 project, or one with something down, opens by itself on the Projects tab.
+
+**Usage › AI API › Call log** (12/26): every AI call with when, what for, where from, its cost and its share of the total; tap a bar
+or an app to filter. The daily limit can be changed on the limit card.

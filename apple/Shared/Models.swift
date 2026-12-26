@@ -334,6 +334,11 @@ extension Fmt {
         guard let v else { return "—" }
         return v >= 60_000 ? String(format: "%.1f min", v / 60_000) : v >= 1000 ? String(format: "%.1f s", v / 1000) : "\(Int(v)) ms"
     }
+    /// a share of the whole: tiny ones don't read as nothing
+    static func share(_ v: Double?) -> String {
+        guard let v else { return "—" }
+        return v == 0 ? "0%" : v < 0.1 ? "<0.1%" : v < 10 ? String(format: "%.1f%%", v) : pct(v)
+    }
     static func provider(_ p: String) -> String { ["anthropic": "Claude", "openai": "OpenAI", "ahia": "ahïa"][p] ?? p }
 }
 
@@ -350,4 +355,28 @@ struct AILimit: Decodable {
     var limit: Double
     var allowance: Double
     var today: Today
+}
+
+/// GET /api/ai/log -- every AI call in a window: when, what for, where from, its cost and its share of the whole
+struct AILog: Decodable {
+    struct Total: Decodable { var calls: Int; var cost: Double; var unpriced: Int }
+    struct App: Decodable, Identifiable {
+        var project_id: String; var app: String; var calls: Int; var cost: Double; var share: Double?
+        var id: String { project_id }
+    }
+    struct Slot: Decodable, Identifiable, Equatable {
+        var start: Double; var end: Double; var cost: Double; var calls: Int; var apps: [String: Double]
+        var id: Double { start }
+        var date: Date { Date(timeIntervalSince1970: start) }
+    }
+    struct Matched: Decodable { var calls: Int; var cost: Double; var share: Double? }
+    struct Call: Decodable, Identifiable {
+        var id: String; var at: String; var project_id: String; var app: String; var use: String; var what: String?
+        var `where`: String; var by_hand: Bool; var key: String?; var model: String?; var asked: String?; var status: String
+        var tokens_in: Int; var cached: Int; var tokens_out: Int; var web_searches: Int; var ms: Double?
+        var cost: Double?; var share: Double?
+    }
+    var window: String; var asof: Double; var hourly: Bool
+    var total: Total; var by_app: [App]; var slots: [Slot]; var matched: Matched
+    var calls: [Call]; var more: Bool
 }

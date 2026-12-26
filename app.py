@@ -132,6 +132,7 @@ if not app.secret_key:
 nodes.register(app)       # /node/api/* (this machine, to a hub) and /api/nodes (other machines, here)
 from procmon import link
 from procmon import tripwire
+from procmon import ai_calllog
 link.register(app)        # machines that call in to this hub: install links, poll, update (link.py)
 
 RECONCILE_INTERVAL_SECONDS = 15
@@ -360,6 +361,7 @@ def _login_check(username: str, password: str, pin: str) -> tuple:
 
 native.register(app, _login_check)    # the iPhone app: /api/app/* and app tokens on every /api/* route
 tripwire.register(app)                 # the daily AI spending limit
+ai_calllog.register(app)               # every AI call, with its cost and share
 ai_routes.register(app)                # AI API breakdown on Usage, model switching, /api/ai/relay
 
 

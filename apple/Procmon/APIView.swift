@@ -32,6 +32,19 @@ struct APISection: View {
                 Text("Counts your apps and the Python scripts run on this Mac. Calls from another computer aren't counted.")
                     .font(.caption).foregroundStyle(PM.faint)
             }
+            NavigationLink { CallLogView(window: uses.window) } label: {
+                Card {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Call log").font(.headline).foregroundStyle(PM.text)
+                            Text("Every call: when, what for, where from, its cost and its share of the total").font(.caption)
+                                .foregroundStyle(PM.muted).multilineTextAlignment(.leading)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(PM.faint)
+                    }
+                }
+            }.buttonStyle(.plain)
             if let error { Text(error).font(.caption).foregroundStyle(PM.amber) }
             BilledCards(billed: billed, window: uses.window, error: billedError)
             let peak = uses.projects.map(\.cost).max() ?? 0
@@ -398,6 +411,9 @@ struct LimitCard: View {
     @State private var asking = false
     @State private var working = false
     @State private var error: String?
+    @State private var editing = false
+    @State private var entry = ""
+    @State private var below: Double?          // a new limit today's spending has already passed, waiting for a yes
 
     var body: some View {
         VStack(spacing: 0) {
@@ -405,6 +421,15 @@ struct LimitCard: View {
                 if let t = s.trip { tripped(t, s) } else if !onlyTripped { room(s) }
             } else if let error, !onlyTripped { Text(error).font(.caption).foregroundStyle(PM.amber) }
         }
+        .alert("Daily AI limit", isPresented: $editing) {
+            TextField("Dollars", text: $entry).keyboardType(.decimalPad)
+            Button("Save") { save() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Dollars a day, from $1 to $500, across all your apps.") }
+        .alert("This turns AI off now", isPresented: Binding(get: { below != nil }, set: { if !$0 { below = nil } }), presenting: below) { v in
+            Button("Save and turn AI off", role: .destructive) { Task { await send(v) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { v in Text("Today has already cost \(Fmt.money(state?.today.spent ?? 0, cents: true)), over a \(Fmt.money(v, cents: true)) limit.") }
         .task(id: "\(phase)\(model.glance?.updated ?? 0)") {
             guard phase == .active else { return }
             while !Task.isCancelled {
@@ -427,6 +452,8 @@ struct LimitCard: View {
                 }
             }.frame(height: 6)
             Text("Past this, procmon stops all AI API calls and texts you.").font(.caption).foregroundStyle(PM.faint)
+            changeButton(s)
+            if let error { Text(error).font(.caption).foregroundStyle(PM.red) }
         }
     }
 
@@ -449,9 +476,35 @@ struct LimitCard: View {
                 .confirmationDialog("Turn AI back on?", isPresented: $asking, titleVisibility: .visible) {
                     Button("Turn AI back on") { Task { await resume() } }
                 } message: { Text("Every app can call AI again, up to another \(Fmt.money(s.limit, cents: true)) today.") }
+            changeButton(s)
             if let error { Text(error).font(.caption).foregroundStyle(PM.red) }
         }
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PM.red.opacity(0.6)))
+    }
+
+    private func changeButton(_ s: AILimit) -> some View {
+        Button("Change limit (\(Fmt.money(s.limit, cents: true)) a day)") {
+            entry = s.limit.formatted(.number.precision(.fractionLength(0...2)).grouping(.never))
+            error = nil
+            editing = true
+        }
+        .font(.subheadline)
+    }
+
+    private func save() {
+        guard let s = state else { return }
+        guard let v = try? Double(entry.trimmingCharacters(in: .whitespaces), format: .number), (1...500).contains(v) else {
+            error = "Enter an amount from $1 to $500."
+            return
+        }
+        if !s.tripped, s.today.spent >= s.allowance - s.limit + v { below = v } else { Task { await send(v) } }
+    }
+
+    private func send(_ v: Double) async {
+        do {
+            state = try JSONDecoder().decode(AILimit.self, from: try await API.request("/api/ai/tripwire/limit", method: "POST", body: ["limit": v]))
+            error = nil
+        } catch { self.error = (error as? APIError)?.message ?? "Couldn't save the limit." }
     }
 
     private func load() async {

@@ -60,7 +60,13 @@ def sync(events=(), project="pomtrader", process="scheduler", **more):
 def event(dollars, model="claude-sonnet-5", cat="notes", ts=None, provider="anthropic"):      # $10 per million out
     return {"ts": ts or time.time(), "category": cat, "status": "ok", "provider": provider, "model": model, "output_tokens": int(dollars * 1e5)}
 
+tripwire.LIMIT_FILE = Path(tempfile.mkdtemp(prefix="tripwire-")) / "ai_limit.json"      # never the owner's own setting
 ok("default limit is $10", tripwire.limit() == 10)
+for wrong in (None, "abc", 0, -5, 501, float("nan")):
+    try: tripwire.set_limit(wrong); ok("refused: %r" % wrong, False)
+    except ValueError: ok("refused: %r" % wrong, tripwire.limit() == 10)
+tripwire.set_limit("25.5"); ok("limit set to $25.50", tripwire.limit() == 25.5 and tripwire.status()["allowance"] == 25.5)
+tripwire.set_limit(10)
 a = sync([event(6)]); ok("$6: AI on", a["enabled"] and not tripwire.active())
 yesterday = (tripwire.day_start() - timedelta(minutes=5) - datetime(1970, 1, 1)).total_seconds()
 a = sync([event(50, ts=yesterday)]); ok("yesterday's $50 doesn't count", a["enabled"])
@@ -82,6 +88,26 @@ a = sync([event(9.5)]); ok("$19.51 after turning on: on", a["enabled"])
 a = sync([event(1)]); ok("and trips again at the new allowance", a["enabled"] is False); tripwire.resume()
 with pdb.get_session() as db: db.query(AiCall).delete(); db.query(AiTrip).delete()
 a = sync([event(4.2, model="brand-new-model")]); ok("an unpriced model counts ($25 per million out)", a["enabled"] is False, tripwire.today()); tripwire.resume()
+with pdb.get_session() as db: db.query(AiCall).delete(); db.query(AiTrip).delete()
+from procmon import ai_calllog, ai_routes  # noqa: E402
+ai_routes.pomtrader_jobs = lambda: {"notes": {"label": "Morning notes", "what": "Writes them."}}
+now = time.time()
+sync([event(3, ts=now - 60), event(0.5, ts=now - 7200, cat="chat"), event(0, ts=now - 30, provider="ahia", model="x")])
+sync([event(0.5, ts=now - 10)], project="procmon", process="web")
+log = ai_calllog.call_log("24h")
+ok("call log: total, hours and apps agree", log["total"] == {"calls": 4, "cost": 4.0, "unpriced": 0}
+   and abs(sum(s["cost"] for s in log["slots"]) - 4) < 1e-6 and [(a["app"], a["share"]) for a in log["by_app"]] == [("pomtrader", 87.5), ("procmon", 12.5)], log)
+ok("call log: newest first, with what, where and share", [(c["use"], c["where"], c["share"]) for c in log["calls"]]
+   == [("notes", "web", 12.5), ("Morning notes", "scheduler", 0.0), ("Morning notes", "scheduler", 75.0), ("chat", "scheduler", 12.5)], log["calls"])
+one = ai_calllog.call_log("24h", project_id=PID["pomtrader"], sort="cost", limit=1)
+ok("call log: filtered keeps the whole's shares, pages on", one["matched"] == {"calls": 3, "cost": 3.5, "share": 87.5} and one["more"]
+   and one["calls"][0]["cost"] == 3.0 and one["total"]["cost"] == 4.0, one)
+slot = max(log["slots"], key=lambda s: s["cost"])
+ok("call log: an hour's calls add up to its bar", ai_calllog.call_log("24h", start=slot["start"], end=slot["end"])["matched"]["cost"] == round(slot["cost"], 4))
+with pdb.get_session() as db: db.query(AiCall).delete()
+sync([event(4)]); tripwire.set_limit(3); ok("lowered below today's cost: off now", sync()["enabled"] is False)
+tripwire.set_limit(50); ok("raising it doesn't turn AI on by itself", sync()["enabled"] is False)
+ok("turning on uses the new limit", abs(tripwire.resume()["allowance"] - 54) < 0.001 and sync()["enabled"]); tripwire.set_limit(10)
 with pdb.get_session() as db: db.query(AiCall).delete(); db.query(AiTrip).delete()
 provider_usage.configured = lambda: {"anthropic": True}
 hour = datetime.utcnow().strftime("%Y-%m-%dT%H:00:00Z")

@@ -4,12 +4,41 @@
 (() => {
   const el = document.getElementById("ai-limit"), usd = v => "$" + Number(v).toFixed(2);
   const safe = v => { const d = document.createElement("div"); d.textContent = v ?? ""; return d.innerHTML; };
+  let editing = false;
+  const changer = s => `<button type="button" class="ghost sm" id="ai-limit-open">Change limit</button>
+    <form id="ai-limit-form" hidden style="display:inline-flex;gap:6px;align-items:center;margin-top:8px">
+      <label for="ai-limit-in">Daily limit $</label>
+      <input id="ai-limit-in" type="number" inputmode="decimal" min="1" max="500" step="0.01" value="${s.limit}" style="width:6.5em" required>
+      <button class="sm primary">Save</button><button type="button" class="ghost sm" id="ai-limit-x">Cancel</button>
+      <span class="tiny" id="ai-limit-note" role="status"></span></form>`;
+  function wire(s) {
+    const open = document.getElementById("ai-limit-open"), form = document.getElementById("ai-limit-form"),
+          field = document.getElementById("ai-limit-in"), note = document.getElementById("ai-limit-note");
+    const show = on => { editing = on; open.hidden = on; form.hidden = !on; form.style.display = on ? "inline-flex" : "none"; };
+    show(false);
+    open.onclick = () => { show(true); field.focus(); field.select(); };
+    document.getElementById("ai-limit-x").onclick = () => { field.value = s.limit; note.textContent = ""; show(false); };
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const v = Number(field.value), most = s.allowance - s.limit + v;
+      if (!s.tripped && s.today.spent >= most &&
+          !confirm(`Today has already cost ${usd(s.today.spent)}, so this turns AI off now. Save it?`)) return;
+      try {
+        const r = await fetch("/api/ai/tripwire/limit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({limit: v})});
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || "procmon answered " + r.status);
+        editing = false; draw(d);
+      } catch (x) { note.textContent = x.message; }
+    };
+  }
   function draw(s) {
+    if (editing) return;                 // the 30-second refresh leaves an open form alone
     el.hidden = false;
     if (!s.tripped) {
       el.style.borderColor = "";
       el.innerHTML = `<div class="small"><b>${usd(s.today.spent)}</b> of today's ${usd(s.allowance)} AI limit
-        <span class="muted">· past it, procmon stops all AI API calls and texts you.</span></div>`;
+        <span class="muted">· past it, procmon stops all AI API calls and texts you.</span> ${changer(s)}</div>`;
+      wire(s);
       return;
     }
     const t = s.trip, d = t.detail || {};
@@ -20,7 +49,9 @@
       ${(d.top || []).slice(0, 4).map(u => `<div class="small muted">${safe(u.app)} · ${safe(u.use)}: ${usd(u.cost)}</div>`).join("")}
       ${(d.ended || []).length ? `<div class="small muted">Scripts ended: ${safe(d.ended.join(", "))}</div>` : ""}
       <button type="button" class="sm primary" id="ai-resume" style="margin-top:10px">Turn AI back on</button>
-      <span class="tiny muted" id="ai-resume-note"> Allows up to another ${usd(s.limit)} today.</span>`;
+      <span class="tiny muted" id="ai-resume-note"> Allows up to another ${usd(s.limit)} today.</span>
+      <div class="small muted" style="margin-top:8px">Daily limit ${usd(s.limit)} ${changer(s)}</div>`;
+    wire(s);
     document.getElementById("ai-resume").onclick = async e => {
       if (!confirm(`Turn AI back on for every app, up to another ${usd(s.limit)} today?`)) return;
       e.target.disabled = true;
