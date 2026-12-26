@@ -179,6 +179,10 @@ def set_route(project_id, category, provider, model):
             raise ValueError("no such project")
         name = project.name
     if provider:
+        from procmon import node_ai
+        where = node_ai.elsewhere().get(str(project_id))
+        if where:
+            raise ValueError("%s runs on %s, so pick its model in the app itself" % (name, where))
         if provider not in PROVIDERS:
             raise ValueError("provider must be one of " + ", ".join(PROVIDERS))
         if not model or len(model) > 120:

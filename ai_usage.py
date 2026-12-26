@@ -34,6 +34,7 @@ PRICES = {
     "claude-fable-5-1": (10.00, 50.00, 0.25),
     "claude-fable-5-2": (8.00, 40.00, 0.20),          # claude-api reference, 2026-12-04
 }
+PRICES["gpt-4o-mini-tts"] = (0.60, 12.00, None)    # OpenAI's voice in ahïa; tokens estimated in ai_shim (it reports none)
 CACHE_WRITE_MULTIPLIER = 1.25
 CACHE_READ_MULTIPLIER = 0.10
 WEB_SEARCH_COST = 0.01
@@ -76,7 +77,7 @@ def _clean(value, limit=80):
 
 def sync(body: dict) -> dict:
     """Takes an app's usage and new categories, answers with its levers."""
-    from procmon import tripwire
+    from procmon import node_ai, tripwire
     project_id, process = body.get("project_id"), _clean(body.get("process"))
     if isinstance(body.get("outside"), dict):               # a script procmon didn't start (ai_shim/outside.py)
         called = any(isinstance(e, dict) and e.get("status") != "blocked" for e in body.get("events") or [])
@@ -124,8 +125,13 @@ def sync(body: dict) -> dict:
             _shim.setdefault(project_id, {})[process or "?"] = _int(body.get("shim")) or 1
     _prune_hourly()
     tripped = tripwire.is_off(look=bool(events))
-    answer = {"managed": True, "enabled": levers.get("", True) and not tripped,
-              "disabled": sorted(name for name, enabled in levers.items() if name and not enabled)}
+    hub = {"enabled": True, "disabled": []}
+    if node_ai.linked():                                    # what the hub's switches say goes here too
+        hub = node_ai.switches(project_name)
+        if events:
+            node_ai.wake()
+    answer = {"managed": True, "enabled": levers.get("", True) and hub["enabled"] and not tripped,
+              "disabled": sorted({name for name, enabled in levers.items() if name and not enabled} | set(hub["disabled"]))}
     if body.get("outside"):
         answer["routes"] = {}               # a script gets the model it asked for
         return answer

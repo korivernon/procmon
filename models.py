@@ -264,6 +264,23 @@ class NodeLink(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class NodeProject(Base):
+    """A project that exists here only because a linked machine's AI calls are counted under it (node_ai.py)."""
+    __tablename__ = "node_projects"
+    __table_args__ = {"schema": "procmon"}
+
+    project_id = Column(UUID(as_uuid=False), ForeignKey("procmon.projects.id", ondelete="CASCADE"), primary_key=True)
+    machine = Column(String, nullable=False)
+
+
+class AiForwarded(Base):
+    """On a linked machine: an AI call the hub has confirmed (node_ai.py)."""
+    __tablename__ = "ai_forwarded"
+    __table_args__ = {"schema": "procmon"}
+
+    call_id = Column(UUID(as_uuid=False), ForeignKey("procmon.ai_calls.id", ondelete="CASCADE"), primary_key=True)
+
+
 class NodeInvite(Base):
     """A one-time code for adding a machine (link.py); made on the dashboard or by `python -m procmon.link invite`."""
     __tablename__ = "node_invites"

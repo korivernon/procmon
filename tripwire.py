@@ -25,6 +25,7 @@ import psutil
 from flask import Blueprint, jsonify, request
 from sqlalchemy import text
 
+from procmon import machine, node_ai
 from procmon.auth import login_required
 from procmon.db import get_session
 from procmon.models import AiTrip, Process, Project
@@ -38,7 +39,7 @@ CLOUD = ("anthropic", "openai", "xai", "google")
 CHECK_SECONDS = 60
 LIMIT_FILE = Path.home() / ".config" / "procmon" / "ai_limit.json"
 LOWEST, HIGHEST = 1, 500
-DEVELOPMENT = Path.home() / "Development"
+DEVELOPMENT = Path(machine.root())            # ~/Development here, ~/Servers on a linked machine
 WATCH_FILE = "procmon_ai_watch.pth"
 OUTSIDE = Path(__file__).resolve().parent / "ai_shim" / "outside.py"
 
@@ -85,16 +86,18 @@ def day_start() -> datetime:
 
 # ---- what today cost --------------------------------------------------------------------------------------------------
 
-def today() -> dict:
+def today(sent_only: bool = False) -> dict:
+    """sent_only: on a linked machine, just the calls the hub has confirmed."""
     since = day_start()
+    sent = "AND EXISTS (SELECT 1 FROM procmon.ai_forwarded f WHERE f.call_id = c.id)" if sent_only else ""
     with get_session() as db:
-        rows = db.execute(text("""
+        rows = db.execute(text(f"""
             SELECT p.name AS app, c.category, c.process_name, COUNT(*) AS calls, COALESCE(SUM(c.cost), 0) AS cost,
                    COALESCE(SUM(c.input_tokens + c.cache_write_tokens + c.cache_read_tokens)
                             FILTER (WHERE c.cost IS NULL AND c.provider = ANY(:cloud)), 0) AS unpriced_in,
                    COALESCE(SUM(c.output_tokens) FILTER (WHERE c.cost IS NULL AND c.provider = ANY(:cloud)), 0) AS unpriced_out
             FROM procmon.ai_calls c JOIN procmon.projects p ON p.id = c.project_id
-            WHERE c.created_at >= :since AND c.status <> 'blocked' GROUP BY 1, 2, 3""")
+            WHERE c.created_at >= :since AND c.status <> 'blocked' {sent} GROUP BY 1, 2, 3""")
             .bindparams(since=since, cloud=list(CLOUD))).mappings().all()
     uses = [{"app": r["app"], "use": r["category"], "process": r["process_name"], "calls": int(r["calls"]),
              "cost": round(float(r["cost"]) + (float(r["unpriced_in"]) * UNPRICED[0]
@@ -140,9 +143,13 @@ def is_off(look: bool = False) -> bool:
     """For the paths every AI call goes through (look=True counts today's spending first). A fault here is logged and
     leaves AI as it was, so the tripwire can't be what breaks an app."""
     try:
+        if node_ai.linked():
+            return node_ai.is_off()
         return bool(check() if look else active())
     except Exception:
         log.exception("tripwire")
+        if node_ai.linked():
+            return bool(node_ai.state().get("off"))
         with _lock:
             return bool(_state["trip"])
 
@@ -254,7 +261,7 @@ def script_seen(outside: dict, called: bool) -> tuple[str | None, str]:
             if len(_scripts) > 200:
                 for old in [p for p, k in _scripts.items() if _started(p) != k["started"]]:
                     _scripts.pop(old)
-    except (TypeError, ValueError, subprocess.SubprocessError):
+    except (TypeError, ValueError, OSError, subprocess.SubprocessError):      # Windows has no ps
         pass
     with get_session() as db:
         by_name = {name.lower(): str(pid) for pid, name in db.query(Project.id, Project.name)}
@@ -328,8 +335,8 @@ def watch_places(root: Path = DEVELOPMENT) -> list[Path]:
     out = []
     for pattern in ("*/pyvenv.cfg", "*/.*/pyvenv.cfg", "*/*/pyvenv.cfg", "*/*/.venv/pyvenv.cfg", "*/*/venv/pyvenv.cfg"):
         for cfg in root.glob(pattern):
-            out += cfg.parent.glob("lib/python3*/site-packages")
-    if root == DEVELOPMENT:
+            out += [*cfg.parent.glob("lib/python3*/site-packages"), *cfg.parent.glob("Lib/site-packages")]
+    if root == DEVELOPMENT and Path("/opt/homebrew/lib").is_dir():
         out += Path("/opt/homebrew/lib").glob("python3*/site-packages")
     return sorted({p for p in out if p.is_dir()})
 
@@ -369,7 +376,8 @@ def loop() -> None:
 
 
 def start() -> None:
-    if os.environ.get("PROCMON_HUB_URL"):                   # a linked machine: the hub holds the keys and the limit
+    if node_ai.linked():                    # a linked machine: the hub keeps the limit and is told of every call
+        node_ai.start()
         return
     threading.Thread(target=loop, daemon=True, name="tripwire").start()
 
@@ -377,18 +385,24 @@ def start() -> None:
 @bp.route("/api/ai/tripwire")
 @login_required
 def api_status():
+    if node_ai.linked():                    # the limit is the hub's; this machine only follows it
+        return jsonify({"error": "This computer follows the limit on your main procmon."}), 404
     return jsonify(status())
 
 
 @bp.route("/api/ai/tripwire/resume", methods=["POST"])
 @login_required
 def api_resume():
+    if node_ai.linked():
+        return jsonify({"error": "Turn AI back on from your main procmon."}), 400
     return jsonify(resume())
 
 
 @bp.route("/api/ai/tripwire/limit", methods=["POST"])
 @login_required
 def api_limit():
+    if node_ai.linked():
+        return jsonify({"error": "Change the limit on your main procmon."}), 400
     try:
         set_limit((request.get_json(silent=True) or {}).get("limit"))
     except ValueError as e:
@@ -398,3 +412,4 @@ def api_limit():
 
 def register(app) -> None:
     app.register_blueprint(bp)
+    app.register_blueprint(node_ai.bp)

@@ -566,6 +566,15 @@ def _raw_provider(method, url):
     return _AI_HOSTS.get(parts.hostname or "")
 
 
+def _speech(url, body):
+    """OpenAI's text-to-speech answers with sound and no token counts, so they're worked out from the text: about 900
+    characters a minute, 1,250 audio tokens a minute."""
+    if not (urllib.parse.urlsplit(str(url)).path.endswith("/audio/speech") and isinstance(body, dict)):
+        return {}
+    chars = len(str(body.get("input") or ""))
+    return {"input_tokens": chars // 4, "output_tokens": int(chars * 1.39)}
+
+
 def _hint_of(headers):
     low = {str(k).lower(): str(v) for k, v in dict(headers or {}).items()}
     key = low.get("x-api-key") or low.get("authorization", "")
@@ -707,9 +716,10 @@ def _patch_aiohttp(aiohttp):
                 base = {"provider": provider, "key_hint": _hint_of(kwargs.get("headers")) or _hint_of(self.headers)}
                 asked = kwargs.get("json").get("model") if isinstance(kwargs.get("json"), dict) else None
                 status = "ok" if response.status < 400 else "error"
+                spoken = _speech(str_or_url, kwargs.get("json")) if status == "ok" else {}
 
                 def done(fields, model):
-                    _record(name, status, **dict(base, model=model or asked, **fields))
+                    _record(name, status, **dict(base, model=model or asked, **dict(fields, **spoken)))
                 streamed = "text/event-stream" in response.headers.get("content-type", "")
                 response.content = _AioTee(response.content, (_StreamScan if streamed else _BodyScan)(done))
             except Exception:
