@@ -30,6 +30,7 @@ struct ProcmonApp: App {
 }
 
 enum Tab: String, Hashable { case ai, claude, projects, usage, cloudflare }
+enum UsagePart: String, Hashable { case api, storage }
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -39,6 +40,7 @@ final class AppModel: ObservableObject {
     @Published var error: String?
     @Published var tab: Tab = .ai
     @Published var showWeekly = false
+    @Published var usagePart: UsagePart = .api
 
     @AppStorage("faceID") var faceID = true
     private var leftAt: Date?
@@ -122,6 +124,7 @@ final class AppModel: ObservableObject {
         case "weekly": tab = .ai; showWeekly = true
         case "projects": tab = .projects
         case "usage": tab = .usage
+        case "api": tab = .usage; usagePart = .api
         case "cloudflare": tab = .cloudflare
         default: tab = .ai
         }
@@ -143,7 +146,7 @@ struct RootView: View {
                     AIView().tabItem { Label("AI", systemImage: "sparkles") }.tag(Tab.ai)
                     ClaudeView().tabItem { Label("Claude", systemImage: "gauge.with.needle") }.tag(Tab.claude)
                     ProjectsView().tabItem { Label("Projects", systemImage: "square.stack.3d.up") }.tag(Tab.projects)
-                    UsageView().tabItem { Label("Usage", systemImage: "internaldrive") }.tag(Tab.usage)
+                    UsageView().tabItem { Label("Usage", systemImage: "chart.bar") }.tag(Tab.usage)
                     CloudflareView().tabItem { Label("Cloudflare", systemImage: "cloud") }.tag(Tab.cloudflare)
                 }
             }

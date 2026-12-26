@@ -24,3 +24,7 @@ scripts/asc.py testers      # internal group "Me" with the account holder
 ```
 
 Screenshots: `docs/ios-*.png`.
+
+**Usage › AI API** (12/26): spend by app and use, the model each use gets, and what the providers billed. **Today's limit** there is
+the daily AI spending limit (`tripwire.py`); once passed, the AI tab leads with what spent it and *Turn AI back on*. A yellow
+project, or one with something down, opens by itself on the Projects tab.

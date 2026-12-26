@@ -131,6 +131,7 @@ if not app.secret_key:
     )
 nodes.register(app)       # /node/api/* (this machine, to a hub) and /api/nodes (other machines, here)
 from procmon import link
+from procmon import tripwire
 link.register(app)        # machines that call in to this hub: install links, poll, update (link.py)
 
 RECONCILE_INTERVAL_SECONDS = 15
@@ -358,6 +359,7 @@ def _login_check(username: str, password: str, pin: str) -> tuple:
 
 
 native.register(app, _login_check)    # the iPhone app: /api/app/* and app tokens on every /api/* route
+tripwire.register(app)                 # the daily AI spending limit
 ai_routes.register(app)                # AI API breakdown on Usage, model switching, /api/ai/relay
 
 
@@ -1471,6 +1473,7 @@ def create_app():
     threading.Thread(target=usage_tracker.sample_loop, daemon=True).start()
     threading.Thread(target=claude_usage.watch_loop, daemon=True).start()  # reads transcripts (~15s cold), asks for tips
     native.start()          # Live Activity pushes for the iPhone app (needs the APNs key; a no-op without it)
+    tripwire.start()        # past $10 of AI in a day, AI goes off everywhere until the owner turns it back on
     link.start(app)         # a linked machine: keep a line open to the hub (PROCMON_HUB_URL/TOKEN)
     return app
 

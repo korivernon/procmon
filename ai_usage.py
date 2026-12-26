@@ -76,10 +76,13 @@ def _clean(value, limit=80):
 
 def sync(body: dict) -> dict:
     """Takes an app's usage and new categories, answers with its levers."""
-    project_id = body.get("project_id")
+    from procmon import tripwire
+    project_id, process = body.get("project_id"), _clean(body.get("process"))
+    if isinstance(body.get("outside"), dict):               # a script procmon didn't start (ai_shim/outside.py)
+        called = any(isinstance(e, dict) and e.get("status") != "blocked" for e in body.get("events") or [])
+        project_id, process = tripwire.script_seen(body["outside"], called)
     if not valid_project_id(project_id):
         return {"managed": False}
-    process = _clean(body.get("process"))
     with get_session() as db:
         project_name = db.query(Project.name).filter_by(id=project_id).scalar()
         if project_name is None:
@@ -115,12 +118,17 @@ def sync(body: dict) -> dict:
                 cache_read_tokens=cache_read, web_searches=searches, created_at=when,
                 cost=0.0 if provider == "ahia" else cost_of(model, tokens_in, tokens_out, cache_write, cache_read, searches),
             ))
-    with _seen_lock:
-        _seen.setdefault(project_id, {})[process or "?"] = time.time()
-        _shim.setdefault(project_id, {})[process or "?"] = _int(body.get("shim")) or 1
+    if not body.get("outside"):
+        with _seen_lock:
+            _seen.setdefault(project_id, {})[process or "?"] = time.time()
+            _shim.setdefault(project_id, {})[process or "?"] = _int(body.get("shim")) or 1
     _prune_hourly()
-    answer = {"managed": True, "enabled": levers.get("", True),
+    tripped = tripwire.is_off(look=bool(events))
+    answer = {"managed": True, "enabled": levers.get("", True) and not tripped,
               "disabled": sorted(name for name, enabled in levers.items() if name and not enabled)}
+    if body.get("outside"):
+        answer["routes"] = {}               # a script gets the model it asked for
+        return answer
     try:
         from procmon import ai_routes
         answer["routes"] = ai_routes.routes_for(project_id, project_name)

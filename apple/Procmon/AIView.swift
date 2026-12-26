@@ -15,6 +15,7 @@ struct AIView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     ScreenHeader(title: "AI", sub: model.glance.map { "Updated \(Fmt.time($0.updatedDate))" })
+                    LimitCard(onlyTripped: true)
                     if let g = model.glance {
                         WindowCard(g: g).onTapGesture { model.tab = .claude }
                         figures(g)
@@ -22,6 +23,7 @@ struct AIView: View {
                     } else {
                         Placeholder(error: model.error) { await model.refresh() }
                     }
+                    apiCard
                     rangeSection
                 }
                 .padding(.horizontal, 16).padding(.bottom, 24)
@@ -38,6 +40,28 @@ struct AIView: View {
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(model) }
             .task(id: range) { await load() }
         }
+    }
+
+    private var apiCard: some View {
+        Button { model.usagePart = .api; model.tab = .usage } label: {
+            Card {
+                HStack(spacing: 12) {
+                    Image(systemName: "network").font(.title3).foregroundStyle(PM.apps)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("AI API").font(.headline).foregroundStyle(PM.text)
+                        Text("Spend by app and use, and which model each one gets").font(.caption).foregroundStyle(PM.muted)
+                    }
+                    Spacer()
+                    if let g = model.glance {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(Fmt.spend(g.last30.apps)).font(.headline).foregroundStyle(PM.text).monospacedDigit()
+                            Text("30 days").font(.caption).foregroundStyle(PM.faint)
+                        }
+                    }
+                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(PM.faint)
+                }
+            }
+        }.buttonStyle(.plain)
     }
 
     private func load() async {

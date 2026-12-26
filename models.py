@@ -238,6 +238,21 @@ class AiRoute(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class AiTrip(Base):
+    """One time the daily AI limit was passed (tripwire.py). AI stays off everywhere until resumed_at is set."""
+    __tablename__ = "ai_trips"
+    __table_args__ = {"schema": "procmon"}
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
+    tripped_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    spent = Column(Float, nullable=False)
+    allowance = Column(Float, nullable=False)
+    detail = Column(JSONB, nullable=False, default=dict)
+    told = Column(String, nullable=True)            # which alerts got through: "text, email"
+    resumed_at = Column(DateTime, nullable=True)
+    resumed_spent = Column(Float, nullable=True)    # what the day had cost when it was turned back on
+
+
 class NodeLink(Base):
     """A machine linked to this hub (link.py): it calls in with a token; only the token's sha256 is kept."""
     __tablename__ = "node_links"

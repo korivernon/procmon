@@ -56,11 +56,16 @@ struct ProjectsView: View {
 
 struct ProjectCard: View {
     var p: ProjectStatus
-    @State private var open = false
+    /// What was tapped; until then a yellow project, or one with something down, is open by itself (asked 12/26).
+    @State private var tapped: Bool?
+    private var needsLook: Bool {
+        !p.processes.allSatisfy(\.elsewhere) && (PM.status(p.status) == PM.amber || p.processes.contains(where: \.isDown))
+    }
+    private var open: Bool { tapped ?? needsLook }
 
     var body: some View {
         Card {
-            Button { withAnimation(.snappy) { open.toggle() } } label: {
+            Button { withAnimation(.snappy) { tapped = !open } } label: {
                 HStack(spacing: 10) {
                     Circle().fill(dot).frame(width: 10, height: 10).shadow(color: dot.opacity(0.6), radius: 4)
                     VStack(alignment: .leading, spacing: 2) {
@@ -88,6 +93,7 @@ struct ProjectCard: View {
                 .padding(.top, 2)
             }
         }
+        .onChange(of: p.status) { tapped = nil }
     }
 
     private var dot: Color { p.processes.allSatisfy(\.elsewhere) ? PM.faint : PM.status(p.status) }
@@ -132,7 +138,13 @@ struct ProcessRow: View {
 }
 
 struct UsageView: View {
+    @EnvironmentObject var model: AppModel
     @State private var rows: [UsageRow]?
+    @State private var uses: AIUses?
+    @State private var billed: AIBilled?
+    @State private var billedError: String?
+    @State private var apiError: String?
+    @State private var apiWindow = "30d"
     @State private var error: String?
     @State private var window = "24h"
 
@@ -140,7 +152,15 @@ struct UsageView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
-                    ScreenHeader(title: "Usage", sub: "Logs and databases growing on this computer")
+                    ScreenHeader(title: "Usage", sub: model.usagePart == .api ? "What your apps spend calling AI"
+                                                                              : "Logs and databases growing on this computer")
+                    Picker("Show", selection: $model.usagePart) {
+                        Text("AI API").tag(UsagePart.api); Text("Storage").tag(UsagePart.storage)
+                    }.pickerStyle(.segmented)
+                    if model.usagePart == .api {
+                        LimitCard()
+                        APISection(window: $apiWindow, uses: uses, billed: billed, billedError: billedError, error: apiError) { await loadAPI() }
+                    } else {
                     Picker("Window", selection: $window) {
                         Text("24 hours").tag("24h"); Text("7 days").tag("7d"); Text("30 days").tag("30d")
                     }.pickerStyle(.segmented)
@@ -172,14 +192,30 @@ struct UsageView: View {
                     } else {
                         Placeholder(error: error) { await load() }
                     }
+                    }
                 }
                 .padding(.horizontal, 16).padding(.bottom, 24)
                 .frame(maxWidth: 720).frame(maxWidth: .infinity)
             }
             .background(PM.bg)
-            .refreshable { await load() }
-            .task { await load() }
+            .refreshable { if model.usagePart == .api { await loadAPI() } else { await load() } }
+            .task(id: "\(model.usagePart)\(apiWindow)") { if model.usagePart == .api { await loadAPI() } else { await load() } }
         }
+    }
+
+    private func loadAPI() async {
+        let w = apiWindow
+        do {
+            let u: AIUses = try await API.get("/api/ai/uses?window=\(w)", timeout: 30)
+            guard w == apiWindow else { return }        // another range was picked meanwhile
+            uses = u
+            apiError = nil
+        } catch {
+            if Task.isCancelled { return }
+            apiError = (error as? APIError)?.message ?? "Can't reach procmon."
+        }
+        do { billed = try await API.get("/api/ai/billed", timeout: 60); billedError = nil }
+        catch { if !Task.isCancelled { billedError = (error as? APIError)?.message ?? "Can't reach procmon." } }
     }
 
     private func load() async {

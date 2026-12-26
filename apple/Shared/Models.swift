@@ -259,3 +259,95 @@ enum Fmt {
         return nil
     }
 }
+
+/// GET /api/ai/uses?window= -- every AI API call the apps make, by app and by use
+struct AIUses: Decodable {
+    struct Route: Decodable, Equatable { var provider: String?; var model: String? }
+    struct Total: Decodable { var calls: Int; var cost: Double; var tokens: Int; var uses: Int; var apps: Int }
+    struct ModelUse: Decodable, Identifiable {
+        var provider: String; var model: String; var calls: Int; var cost: Double
+        var id: String { provider + model }
+    }
+    struct Use: Decodable, Identifiable {
+        var project_id: String; var project: String; var category: String
+        var label: String?; var what: String?; var note: String?; var claude_only: String?
+        var route: Route?; var project_route: Route?
+        var models: [ModelUse]; var processes: [String]
+        var calls: Int; var errors: Int; var blocked: Int; var unpriced: Int; var switched: Int
+        var cost: Double; var tokens_in: Int; var tokens_out: Int; var p50_ms: Double?; var last_at: String?
+        var id: String { project_id + "|" + category }
+        var name: String { label ?? (category.isEmpty ? "Unlabeled" : category) }
+    }
+    struct App: Decodable, Identifiable {
+        var project_id: String; var project: String; var calls: Int; var cost: Double; var tokens: Int; var uses: Int
+        var route: Route?; var claude_only: String?; var needs_restart: [String]
+        var id: String { project_id }
+    }
+    var window: String
+    var total: Total
+    var uses: [Use]
+    var projects: [App]
+}
+
+/// GET /api/ai/uses/calls
+struct AICalls: Decodable {
+    struct Call: Decodable {
+        var created_at: String; var provider: String?; var model: String?; var requested_model: String?; var status: String
+        var input_tokens: Int; var output_tokens: Int; var cache_read_tokens: Int; var cache_write_tokens: Int
+        var cost: Double?; var latency_ms: Double?
+    }
+    var calls: [Call]
+}
+
+/// GET /api/ai/models -- one provider's models to switch to
+struct AIProvider: Decodable { var label: String; var models: [String]; var note: String? }
+
+/// GET /api/ai/billed -- the providers' own usage reports against what procmon recorded
+struct AIBilled: Decodable {
+    struct BilledKey: Decodable {
+        var key_id: String?; var name: String?; var hint: String?; var requests: Int?; var recorded_calls: Int
+        var billed_cost: Double?; var recorded_cost: Double; var unaccounted_cost: Double?; var unaccounted_tokens: Int
+        var is_procmon: Bool?; var models: [String]
+    }
+    struct Win: Decodable {
+        var keys: [BilledKey]; var billed_cost: Double?; var recorded_cost: Double
+        var unaccounted_cost: Double?; var unaccounted_tokens: Int
+    }
+    struct Hour: Decodable { var start: String; var unaccounted_tokens: Int }
+    struct Provider: Decodable {
+        var windows: [String: Win]; var hourly: [Hour]; var cost_note: String?; var drip_hours: Int; var hours: Int
+    }
+    var configured: [String: Bool]
+    var providers: [String: Provider]
+    var errors: [String: String]
+}
+
+extension Fmt {
+    /// API spend: small amounts keep their digits, nothing known reads as a dash
+    static func spend(_ v: Double?) -> String {
+        guard let v else { return "—" }
+        if v == 0 { return "$0" }
+        return v < 0.001 ? "<$0.001" : v < 1 ? String(format: "$%.3f", v) : money(v, cents: v < 100)
+    }
+    static func tokens(_ n: Int) -> String { n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1_000_000) : count(n) }
+    static func ms(_ v: Double?) -> String {
+        guard let v else { return "—" }
+        return v >= 60_000 ? String(format: "%.1f min", v / 60_000) : v >= 1000 ? String(format: "%.1f s", v / 1000) : "\(Int(v)) ms"
+    }
+    static func provider(_ p: String) -> String { ["anthropic": "Claude", "openai": "OpenAI", "ahia": "ahïa"][p] ?? p }
+}
+
+/// GET /api/ai/tripwire -- the daily AI spending limit, and the trip that turned AI off
+struct AILimit: Decodable {
+    struct Use: Decodable { var app: String; var use: String; var calls: Int; var cost: Double }
+    struct Today: Decodable { var spent: Double; var unseen: Double; var top: [Use] }
+    struct Trip: Decodable {
+        struct Detail: Decodable { var top: [Use]?; var ended: [String]? }
+        var tripped_at: String; var spent: Double; var allowance: Double; var detail: Detail
+    }
+    var tripped: Bool
+    var trip: Trip?
+    var limit: Double
+    var allowance: Double
+    var today: Today
+}

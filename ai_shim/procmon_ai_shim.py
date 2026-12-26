@@ -43,10 +43,22 @@ _wake = threading.Event()
 _policy = {"enabled": True, "disabled": set(), "known": False, "routes": {}}
 _thread_pid = None
 _fetched = False
+# Set by outside.py in a Python script procmon didn't start (12/26: a hand-run grading loop spent ~$30 unseen):
+# {"script", "cwd", "prefix"}. procmon works out the project from it and answers with the same levers.
+_outside = None
 
 
 def _project():
-    return os.environ.get("PROCMON_AI_PROJECT", "")
+    return "outside" if _outside else os.environ.get("PROCMON_AI_PROJECT", "")
+
+
+def _server():
+    """(procmon's address, the token) -- from the launch environment, or the defaults for a hand-run script."""
+    url, token = os.environ.get("PROCMON_AI_URL", ""), os.environ.get("PROCMON_AI_TOKEN", "")
+    if _outside and not (url and token):
+        with open(os.path.expanduser("~/.config/procmon/ai_token")) as f:
+            url, token = "http://127.0.0.1:8600", f.read().strip()
+    return url, token
 
 
 def _cache_path():
@@ -80,12 +92,14 @@ def _sync(timeout=5.0):
         batch = list(_events)
         _events.clear()
         categories = sorted(_declared)
-    body = json.dumps({"project_id": _project(), "process": os.environ.get("PROCMON_AI_PROCESS", ""),
-                       "categories": categories, "events": batch, "shim": SHIM_VERSION}).encode()
-    request = urllib.request.Request(os.environ.get("PROCMON_AI_URL", "") + "/api/ai/sync", data=body, method="POST",
-                                     headers={"Content-Type": "application/json",
-                                              "X-Procmon-AI-Token": os.environ.get("PROCMON_AI_TOKEN", "")})
+    body = {"project_id": _project(), "process": os.environ.get("PROCMON_AI_PROCESS", ""),
+            "categories": categories, "events": batch, "shim": SHIM_VERSION}
+    if _outside:
+        body["outside"] = dict(_outside, pid=os.getpid())
     try:
+        url, token = _server()
+        request = urllib.request.Request(url + "/api/ai/sync", data=json.dumps(body).encode(), method="POST",
+                                         headers={"Content-Type": "application/json", "X-Procmon-AI-Token": token})
         with urllib.request.urlopen(request, timeout=timeout) as response:
             answer = json.loads(response.read().decode())
     except Exception:
@@ -336,12 +350,18 @@ def _blocked_response(httpx, request, name):
                                                            "message": "AI is turned off in procmon (%s)" % name}})
 
 
+def _name():
+    if _outside:
+        return "script: " + _outside["script"]
+    return _category.get() or _caller_category()
+
+
 def _before(httpx, request):
     """(provider, category, blocked response or None); provider None means not an AI call."""
     provider = _classify(request)
     if not provider:
         return None, None, None
-    name = _category.get() or _caller_category()
+    name = _name()
     if not _is_on(name):
         _record(name, "blocked", provider=provider, model=_request_model(request))
         return provider, name, _blocked_response(httpx, request, name)
@@ -461,8 +481,14 @@ def _patch(httpx):
 
     sync_send, async_send = httpx.Client.send, httpx.AsyncClient.send
 
+    def pretend(client):
+        # a test's stand-in for the network, in a script procmon didn't start: nothing is billed
+        return _outside and (isinstance(client._transport, httpx.MockTransport) or "respx" in sys.modules)
+
     def send(self, request, **kwargs):
         try:
+            if pretend(self):
+                return sync_send(self, request, **kwargs)
             provider, name, blocked = _before(httpx, request)
         except Exception:
             return sync_send(self, request, **kwargs)
@@ -495,6 +521,8 @@ def _patch(httpx):
 
     async def asend(self, request, **kwargs):
         try:
+            if pretend(self):
+                return await async_send(self, request, **kwargs)
             provider, name, blocked = _before(httpx, request)
         except Exception:
             return await async_send(self, request, **kwargs)
@@ -530,9 +558,171 @@ def _patch(httpx):
     httpx.AsyncClient.send = asend
 
 
+def _raw_provider(method, url):
+    """The provider for a call made without an SDK; only the providers' own addresses count."""
+    parts = urllib.parse.urlsplit(str(url))
+    if str(method).upper() != "POST" or parts.path.endswith("/count_tokens"):
+        return None
+    return _AI_HOSTS.get(parts.hostname or "")
+
+
+def _hint_of(headers):
+    low = {str(k).lower(): str(v) for k, v in dict(headers or {}).items()}
+    key = low.get("x-api-key") or low.get("authorization", "")
+    key = key[7:].strip() if key.lower().startswith("bearer ") else key
+    return key[:16] + "..." + key[-4:] if len(key) > 24 else None
+
+
+def _patch_requests(requests):
+    real = requests.Session.send
+    if getattr(real, "_procmon", False):
+        return
+
+    def send(self, request, **kwargs):
+        try:
+            provider = _raw_provider(request.method, request.url)
+            name = _name() if provider else None
+            refused = bool(provider) and not _is_on(name)
+            if refused:
+                _record(name, "blocked", provider=provider)
+        except Exception:
+            provider, refused = None, False
+        if refused:
+            raise requests.exceptions.RequestException("AI is turned off in procmon (%s)" % name)
+        response = real(self, request, **kwargs)
+        if provider:
+            try:
+                fields, model = {}, None
+                try:
+                    model = json.loads(request.body or b"{}").get("model")
+                except Exception:
+                    pass
+                if not kwargs.get("stream"):
+                    try:
+                        data = response.json()
+                        fields, model = _usage_fields(data.get("usage")), data.get("model") or model
+                    except Exception:
+                        pass
+                _record(name, "ok" if response.status_code < 400 else "error", provider=provider, model=model,
+                        key_hint=_hint_of(request.headers), **fields)
+            except Exception:
+                pass
+        return response
+    send._procmon = True
+    requests.Session.send = send
+
+
+class _AioTee:
+    """An aiohttp response's body, read through a scan. Everything else is the real one's."""
+
+    def __init__(self, inner, scan):
+        self._inner, self._scan = inner, scan
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def _seen(self, chunk):
+        if chunk:
+            self._scan.feed(chunk)
+        if self._inner.at_eof():
+            self._scan.finish()
+        return chunk
+
+    async def read(self, n=-1):
+        return self._seen(await self._inner.read(n))
+
+    async def readany(self):
+        return self._seen(await self._inner.readany())
+
+    async def readexactly(self, n):
+        return self._seen(await self._inner.readexactly(n))
+
+    async def readuntil(self, *args, **kwargs):
+        return self._seen(await self._inner.readuntil(*args, **kwargs))
+
+    async def readline(self, *args, **kwargs):
+        return self._seen(await self._inner.readline(*args, **kwargs))
+
+    async def readchunk(self):
+        chunk, end = await self._inner.readchunk()
+        return self._seen(chunk), end
+
+    def read_nowait(self, n=-1):
+        return self._seen(self._inner.read_nowait(n))
+
+    async def __aiter__(self):
+        while True:
+            line = await self.readline()
+            if not line:
+                return
+            yield line
+
+    async def iter_any(self):
+        while True:
+            chunk = await self.readany()
+            if not chunk:
+                return
+            yield chunk
+
+    async def iter_chunked(self, n):
+        while True:
+            chunk = await self.read(n)
+            if not chunk:
+                return
+            yield chunk
+
+    async def iter_chunks(self):
+        while True:
+            chunk, end = await self.readchunk()
+            if not chunk and not end:
+                return
+            yield chunk, end
+
+    def __del__(self):
+        try:
+            self._scan.finish()         # the app stopped reading early
+        except Exception:
+            pass
+
+
+def _patch_aiohttp(aiohttp):
+    real = aiohttp.ClientSession._request
+    if getattr(real, "_procmon", False):
+        return
+
+    async def _request(self, method, str_or_url, **kwargs):
+        try:
+            provider = _raw_provider(method, str_or_url)
+            name = _name() if provider else None
+            refused = bool(provider) and not _is_on(name)
+            if refused:
+                _record(name, "blocked", provider=provider)
+        except Exception:
+            provider, refused = None, False
+        if refused:
+            raise aiohttp.ClientError("AI is turned off in procmon (%s)" % name)
+        response = await real(self, method, str_or_url, **kwargs)
+        if provider:
+            try:
+                base = {"provider": provider, "key_hint": _hint_of(kwargs.get("headers")) or _hint_of(self.headers)}
+                asked = kwargs.get("json").get("model") if isinstance(kwargs.get("json"), dict) else None
+                status = "ok" if response.status < 400 else "error"
+
+                def done(fields, model):
+                    _record(name, status, **dict(base, model=model or asked, **fields))
+                streamed = "text/event-stream" in response.headers.get("content-type", "")
+                response.content = _AioTee(response.content, (_StreamScan if streamed else _BodyScan)(done))
+            except Exception:
+                pass
+        return response
+    _request._procmon = True
+    aiohttp.ClientSession._request = _request
+
+
 class _PatchHttpxOnImport(importlib.abc.MetaPathFinder):
     # Newer Anthropic SDKs send through a fork named httpx2, older ones and OpenAI's through httpx.
-    NAMES = {"httpx", "httpx2"}
+    # requests and aiohttp are for apps that call a provider without its SDK (Harbor).
+    NAMES = {"httpx": _patch, "httpx2": _patch, "requests": _patch_requests, "aiohttp": _patch_aiohttp}
 
     def __init__(self):
         self.resolving = set()
@@ -551,7 +741,7 @@ class _PatchHttpxOnImport(importlib.abc.MetaPathFinder):
             def exec_module(module):
                 load(module)
                 try:
-                    _patch(module)
+                    self.NAMES[name](module)
                 except Exception:
                     pass
             spec.loader.exec_module = exec_module
@@ -563,6 +753,8 @@ def _flush_at_exit():
         _sync(timeout=1.0)
 
 
-def install():
+def install(outside=None):
+    global _outside
+    _outside = outside
     sys.meta_path.insert(0, _PatchHttpxOnImport())
     atexit.register(_flush_at_exit)

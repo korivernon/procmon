@@ -416,6 +416,9 @@ def api_relay():
     except ValueError:
         route = {}
     source = route.get("source")
+    from procmon import tripwire
+    if tripwire.is_off():
+        return jsonify(ai_relay.error_body(source, "AI is off: procmon's daily limit was passed")), 403
     provider, model = route.get("provider"), route.get("model")
     project_id, category = route.get("project_id"), route.get("category") or ""
     if not (ai_usage.valid_project_id(project_id) and provider in PROVIDERS and model):
