@@ -133,6 +133,7 @@ nodes.register(app)       # /node/api/* (this machine, to a hub) and /api/nodes 
 from procmon import link
 from procmon import tripwire
 from procmon import ai_calllog
+from procmon import node_ai
 link.register(app)        # machines that call in to this hub: install links, poll, update (link.py)
 
 RECONCILE_INTERVAL_SECONDS = 15
@@ -459,11 +460,17 @@ def _project_view_data(session_db, project: Project) -> dict:
     }
 
 
+def _projects_here(db):
+    """Every project but the ones known only by a linked machine's AI calls (node_ai.py); those are on the AI pages."""
+    away = node_ai.elsewhere()
+    return [p for p in db.query(Project).order_by(Project.name).all() if str(p.id) not in away]
+
+
 @app.route("/")
 @login_required
 def dashboard():
     with get_session() as db:
-        projects = db.query(Project).order_by(Project.name).all()
+        projects = _projects_here(db)
         project_data = [_project_view_data(db, p) for p in projects]
     return render_template("dashboard.html", projects=project_data)
 
@@ -472,7 +479,7 @@ def dashboard():
 @login_required
 def api_status():
     with get_session() as db:
-        projects = db.query(Project).order_by(Project.name).all()
+        projects = _projects_here(db)
         return jsonify([_project_view_data(db, p) for p in projects])
 
 
