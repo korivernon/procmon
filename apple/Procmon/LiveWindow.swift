@@ -1,4 +1,5 @@
-// The Live Activity for the current 5-hour window: started when a window is open, updated from the app while it runs
+// The Live Activity for the current 5-hour window, off unless turned on in Settings (12/26: "I don't need a live activity
+// showing all the time here"): started when a window is open, updated from the app while it runs
 // and by procmon's pushes when it doesn't (native.py, every ~5 minutes, sooner when the % jumps), ended when the
 // window resets. With the push-to-start token on file, procmon also starts one when a new window opens.
 import ActivityKit
@@ -9,16 +10,22 @@ final class LiveWindow {
     static let shared = LiveWindow()
     private var watching: Set<String> = []
     private var startWatch = false
+    private var cleared = false
 
     var on: Bool {
-        get { UserDefaults.standard.object(forKey: "liveWindow") as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: "liveWindow") as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: "liveWindow") }
     }
     var allowed: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
 
     func sync(_ g: Glance) async {
         let running = Activity<WindowAttributes>.activities
-        guard on, allowed, g.window.open, let start = g.window.start else {
+        if !on {
+            // a card left from when it was on by default, and the token procmon starts new ones with
+            if !cleared || !running.isEmpty { cleared = true; await endAll(forgetStart: true) }
+            return
+        }
+        guard allowed, g.window.open, let start = g.window.start else {
             if !g.window.open { await endAll(forgetStart: false) }
             return
         }

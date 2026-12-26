@@ -10,7 +10,7 @@ to start a big overnight Claude Code run.
   down). The token lives in the Keychain, shared with the widgets; after that the app opens with Face ID.
 - The token opens every existing `/api/*` route (auth.py), so the tabs read the same JSON the web pages do, plus
   `/api/app/glance` and `/api/app/weekly` (native.py).
-- Live Activity: the app starts it for the open window and sends its push token; procmon (native.py `push_loop`)
+- Live Activity (off unless turned on in Settings, 12/26): the app starts it for the open window and sends its push token; procmon (native.py `push_loop`)
   pushes the window's figures every 5 minutes, at once (high priority) when the % moves a point, ends it at the reset,
   and with the push-to-start token starts one for each new window. Pushes use the team APNs key
   (`APNS_KEY_PATH` / `APNS_KEY_ID` / `APNS_TEAM_ID` in procmon's .env) through the system curl over HTTP/2.
