@@ -79,7 +79,8 @@ private struct AdminKeyEntry: View {
             Text("\(Fmt.provider(provider)) admin key").font(.subheadline.weight(.medium)).foregroundStyle(PM.text)
             Link(page.name, destination: page.url).font(.caption)
             HStack {
-                SecureField(provider == "openai" ? "sk-admin-…" : "sk-ant-admin01-…", text: $key)
+                SecureField("", text: $key, prompt: Text(provider == "openai" ? "sk-admin-…" : "sk-ant-admin01-…").foregroundStyle(PM.faint))
+                    .foregroundStyle(PM.text)
                     .textContentType(.none).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .submitLabel(.done).onSubmit(save)
                     .padding(10).background(PM.card2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -595,4 +596,12 @@ struct LimitCard: View {
             error = nil
         } catch { self.error = (error as? APIError)?.message ?? "Couldn't turn it back on." }
     }
+}
+
+#Preview("Billed to your keys, not connected") {
+    ScrollView {
+        BilledCards(billed: AIBilled(configured: ["anthropic": false, "openai": false], key_source: nil, providers: [:], errors: [:]),
+                    window: "7d", error: nil) {}
+        AdminKeyRemove(provider: "anthropic") {}
+    }.padding().background(PM.bg).preferredColorScheme(.dark)
 }
