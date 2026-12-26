@@ -31,3 +31,6 @@ project, or one with something down, opens by itself on the Projects tab.
 
 **Usage › AI API › Call log** (12/26): every AI call with when, what for, where from, its cost and its share of the total; tap a bar
 or an app to filter. The daily limit can be changed on the limit card.
+
+**Usage › AI API › Billed to your keys** (12/26): paste a Claude or OpenAI admin key there (or on the web page) to see everything billed.
+procmon checks it with the provider and keeps it on the Mac (`~/.config/procmon/admin_keys.json`, 0600); the phone doesn't store it.

@@ -336,9 +336,28 @@ def api_uses():
 def api_billed():
     """What the providers billed to each key vs what procmon recorded (provider_usage.py)."""
     data = dict(provider_usage.summary(force=request.args.get("force") == "1"))
+    data["key_source"] = provider_usage.key_source()
     data["old_hooks"] = sorted({"%s / %s" % (projects, proc) for projects, procs in _shim_names().items()
                                 for proc, version in procs.items() if version < SHIM_KEYS_VERSION})
     return jsonify(data)
+
+
+@bp.route("/api/ai/admin-key", methods=["POST", "DELETE"])
+@login_required
+def api_admin_key():
+    """{provider, key}: the owner's admin key for the billed-to-your-keys report. The key never comes back out."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "Send JSON."}), 400
+    provider = body.get("provider")
+    try:
+        if request.method == "DELETE":
+            provider_usage.remove_key(provider)
+        else:
+            provider_usage.save_key(provider, body.get("key"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"configured": provider_usage.configured(), "key_source": provider_usage.key_source()})
 
 
 def _shim_names():

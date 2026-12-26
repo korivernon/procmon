@@ -72,7 +72,9 @@
   .log-row .share i { min-width: 1px; }
   .log-more { padding: 10px; margin: 0 0 8px; background: var(--sunken); border-radius: var(--radius-sm); }
   @media (max-width: 560px) { .log-row { grid-template-columns: 62px minmax(0, 1fr) 84px; gap: 8px; } }
-  .setup code { font-size: 0.8rem; }
+  .admin-key { margin: 12px 0; }
+  .admin-key .row { display: flex; gap: 8px; margin-top: 6px; }
+  .admin-key input { flex: 1; min-width: 0; max-width: 460px; }
 </style>
 {% endblock %}
 {% block body %}
@@ -300,7 +302,8 @@ async function loadAi(force) {
     if (mres && mres.ok) aiModels = await mres.json();
     if (bres.ok) billed = await bres.json();
     // The 30-second refresh mustn't wipe a description being typed or a model being picked.
-    const busy = document.activeElement && document.activeElement.matches("#rows textarea, #rows select");
+    const busy = document.activeElement && document.activeElement.matches("#rows textarea, #rows select, #rows input")
+      || [...document.querySelectorAll("[data-admin-key] input")].some(i => i.value);
     if (group === "ai" && (force || !busy)) render();
   } catch (e) { /* next tick */ }
 }
@@ -344,14 +347,23 @@ function billedSection() {
   if (!b) return "";
   const providers = Object.entries(b.providers || {});
   const missing = Object.entries(b.configured || {}).filter(([, ok]) => !ok).map(([p]) => p);
+  const KEY_FROM = {anthropic: ["sk-ant-admin01-…", "https://platform.claude.com/settings/admin-keys", "Claude Console › Settings › Admin keys", " Your Console account needs to be an organization."],
+                    openai: ["sk-admin-…", "https://platform.openai.com/settings/organization/admin-keys", "OpenAI platform › Organization › Admin keys", ""]};
   const setup = missing.length ? `<div class="card setup">
       <div class="u-name">See every call billed to your keys${providers.length ? " (" + missing.map(p => PROVIDER[p]).join(", ") + ")" : ""}</div>
-      <p class="small muted" style="margin:6px 0">procmon records its apps and the Python scripts run on this Mac. Calls from anywhere else on the same keys
-        (a terminal <code>claude</code> on the API key, birkbluff, a leaked key) only show in the providers'
-        own usage reports, and reading those takes an admin key. Add it to <code>procmon/.env</code> and restart procmon:</p>
-      ${missing.includes("anthropic") ? `<div class="small">• <b>Claude</b>: <code>ANTHROPIC_ADMIN_KEY=sk-ant-admin01-…</code> from Claude Console › Settings › Admin keys (needs an organization).</div>` : ""}
-      ${missing.includes("openai") ? `<div class="small">• <b>OpenAI</b>: <code>OPENAI_ADMIN_KEY=sk-admin-…</code> from platform.openai.com › Organization › Admin keys.</div>` : ""}
+      <p class="small muted" style="margin:6px 0">procmon's own records miss anything it didn't see, like scripts run by hand before December 26. The full amount is in
+        each provider's usage report, and reading that takes an admin key.</p>
+      ${missing.map(p => `<form class="admin-key" data-admin-key="${p}">
+        <label for="admin-${p}"><b>${PROVIDER[p]} admin key</b></label>
+        <div class="tiny muted">Create one at <a href="${KEY_FROM[p][1]}" target="_blank" rel="noopener">${KEY_FROM[p][2]}</a>.${KEY_FROM[p][3]}</div>
+        <div class="row"><input type="password" id="admin-${p}" placeholder="${KEY_FROM[p][0]}" autocomplete="off" autocapitalize="off" spellcheck="false"
+          data-1p-ignore data-lpignore="true" aria-describedby="admin-note-${p}"><button class="sm primary">Save key</button></div>
+        <div class="small" id="admin-note-${p}" role="status"></div></form>`).join("")}
+      <div class="tiny muted">procmon checks the key with the provider, then keeps it on this Mac only. It isn't shown again, and no restart is needed.</div>
     </div>` : "";
+  const entered = Object.entries(b.key_source || {}).filter(([, from]) => from === "entered").map(([p]) => p);
+  const removers = entered.length ? `<div class="small muted" style="margin:0 2px 12px">Admin key saved: ${entered.map(p =>
+      `${PROVIDER[p]} <button type="button" class="ghost sm" data-admin-remove="${p}">Remove</button>`).join(" ")}</div>` : "";
   const errors = Object.entries(b.errors || {}).map(([p, e]) => `<div class="ai-warn">${esc(PROVIDER[p])}: couldn't read the usage report (${esc(e)}).</div>`).join("");
   const cards = providers.map(([p, d]) => {
     const w = d.windows[win] || d.windows["30d"];
@@ -389,7 +401,7 @@ function billedSection() {
     </div>`;
   }).join("");
   const old = (b.old_hooks || []).length ? `<div class="ai-warn" style="margin:-6px 0 12px">Per-key matching is exact once these restart onto procmon's newest hook: ${esc(b.old_hooks.slice(0, 8).join(", "))}${b.old_hooks.length > 8 ? ` and ${b.old_hooks.length - 8} more` : ""}.</div>` : "";
-  return cards + (providers.length ? old : "") + errors + setup;
+  return cards + (providers.length ? old : "") + errors + removers + setup;
 }
 
 function useRow(u) {
@@ -486,15 +498,40 @@ function fillCalls(k) {
       <td>${c.provider === "ahia" ? "$0" : money(c.cost)}</td><td>${ms(c.latency_ms)}</td><td>${esc(c.process_name || "")}</td></tr>`).join("")}</table>`;
 }
 
-async function post(url, body) {
-  const res = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+async function post(url, body, method = "POST") {
+  const res = await fetch(url, {method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const d = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+  if (res.redirected) throw new Error("you're signed out. Reload the page and sign in.");
 }
+
+document.getElementById("rows").addEventListener("submit", async ev => {
+  const form = ev.target.closest("[data-admin-key]");
+  if (!form) return;
+  ev.preventDefault();
+  const provider = form.dataset.adminKey, field = form.querySelector("input"), button = form.querySelector("button"),
+        note = form.querySelector("[role=status]");
+  button.disabled = true; note.style.color = ""; note.textContent = "Checking the key…";
+  try {
+    await post("/api/ai/admin-key", {provider, key: field.value});
+    field.value = ""; note.textContent = `Saved. Reading ${PROVIDER[provider]}'s report…`;
+    await loadAi(true);
+    pm.toast(`${PROVIDER[provider]} connected`);
+  } catch (e) { note.style.color = "var(--red)"; note.textContent = e.message; }
+  button.disabled = false;
+});
 
 async function aiClick(ev) {
   const refresh = ev.target.closest("[data-billed-refresh]");
   if (refresh) { refresh.classList.add("busy"); await loadAi("billed"); return; }
+  const remove = ev.target.closest("[data-admin-remove]");
+  if (remove) {
+    const provider = remove.dataset.adminRemove;
+    if (!confirm(`Remove the ${PROVIDER[provider]} admin key from procmon? The key itself stays active until you delete it at ${PROVIDER[provider]}.`)) return;
+    try { await post("/api/ai/admin-key", {provider}, "DELETE"); pm.toast("Removed"); await loadAi(true); }
+    catch (e) { pm.toast(`Couldn't remove it: ${e.message}`, true); }
+    return;
+  }
   const saveNote = ev.target.closest("[data-save-note]");
   if (saveNote) {
     const k = saveNote.dataset.saveNote, [project_id, category] = k.split("|");

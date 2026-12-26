@@ -9,7 +9,12 @@ os.environ.update(ANTHROPIC_ADMIN_KEY="sk-ant-admin01-test", OPENAI_ADMIN_KEY="s
                   ANTHROPIC_API_KEY="sk-ant-api03-PROCMONxxxxxxxxxxxxxxxxxxxxxxxxxxxzzPM",
                   OPENAI_API_KEY="sk-proj-OPENAIPROCMONxxxxxxxxxxxxxxxxxxxxxxxxx9Z9Z")
 
+import tempfile  # noqa: E402
+from pathlib import Path  # noqa: E402
 from procmon import provider_usage as pu  # noqa: E402
+
+TMP = tempfile.TemporaryDirectory()
+pu.KEYS_FILE = Path(TMP.name) / "conf" / "admin_keys.json"      # never the owner's real one
 
 failures = []
 
@@ -122,6 +127,67 @@ check("OpenAI 24h has no dollar figure (cost report is daily)", o["windows"]["24
 pu._get = lambda *a: (_ for _ in ()).throw(RuntimeError("api.anthropic.com answered 401: invalid x-api-key"))
 data = pu.refresh()
 check("a bad admin key shows as an error, not a crash", "401" in data["errors"].get("anthropic", ""), data["errors"])
+
+# ---- entering a key on the page -----------------------------------------------------------------------------------------
+from flask import Flask  # noqa: E402
+from procmon import ai_routes  # noqa: E402
+
+app = Flask("t")
+app.secret_key = "t"
+app.add_url_rule("/login", "login", lambda: "sign in")
+app.register_blueprint(ai_routes.bp)
+c = app.test_client()
+URL = "/api/ai/admin-key"
+for k in ("ANTHROPIC_ADMIN_KEY", "OPENAI_ADMIN_KEY"):
+    os.environ.pop(k)
+GOOD, asked = "sk-ant-admin01-" + "G" * 40, []
+
+
+def checker(url, params, headers):
+    asked.append((url, headers))
+    if GOOD not in str(headers) and "sk-admin-" not in str(headers):
+        raise RuntimeError("api.anthropic.com answered 401: invalid x-api-key")
+    return {"data": []}
+
+
+pu._get = checker
+check("nothing connected to begin with", pu.configured() == {"anthropic": False, "openai": False})
+check("signed out: can't save a key", c.post(URL, json={"provider": "anthropic", "key": GOOD}).status_code == 302 and not asked)
+with c.session_transaction() as s:
+    s["authenticated"] = True
+
+
+def refused(body, words):
+    r = c.post(URL, json=body)
+    return r.status_code == 400 and words in r.json["error"] and str(body.get("key") or "~") not in r.text and not pu.KEYS_FILE.exists()
+
+
+check("a regular API key is refused before it's sent anywhere", refused({"provider": "anthropic", "key": "sk-ant-api03-" + "x" * 40}, "admin key") and not asked)
+check("empty, broken, junk and unknown are refused", refused({"provider": "anthropic", "key": ""}, "Paste")
+      and refused({"provider": "anthropic", "key": GOOD + "\nX: y"}, "whole key") and refused({"provider": "anthropic", "key": 5}, "Paste")
+      and refused({"provider": "bank", "key": GOOD}, "Pick") and c.post(URL, data=b"[]", content_type="application/json").status_code == 400
+      and c.post(URL, data="provider=x").status_code == 400 and not asked)
+check("a key the provider turns down isn't saved", refused({"provider": "anthropic", "key": "sk-ant-admin01-" + "B" * 40}, "didn't accept"))
+pu._get = lambda u, p, h: (_ for _ in ()).throw(RuntimeError("couldn't reach api.anthropic.com: " + h["x-api-key"]))
+check("nor one it couldn't check, and an error never shows it", refused({"provider": "anthropic", "key": GOOD}, "isn't saved"))
+pu._get = checker
+r = c.post(URL, json={"provider": "anthropic", "key": "  " + GOOD + "\n"})
+check("a good key is saved", r.status_code == 200 and r.json["configured"] == {"anthropic": True, "openai": False}
+      and pu.admin_key("anthropic") == GOOD, r.text)
+check("the reply doesn't hold it", GOOD not in r.text and r.json["key_source"] == {"anthropic": "entered", "openai": None})
+check("only the owner's account can read the file", pu.KEYS_FILE.stat().st_mode & 0o777 == 0o600)
+check("it isn't in the environment apps inherit", GOOD not in str(dict(os.environ)))
+check("a report started with an old key is dropped", pu._state["data"] is None)
+asked.clear()
+data = pu.refresh()
+check("the report is read with it, no restart", data["configured"]["anthropic"] and asked and all(GOOD in str(h) for _u, h in asked), data["errors"])
+c.post(URL, json={"provider": "openai", "key": "sk-admin-" + "O" * 40})
+check("both can be saved", pu.configured() == {"anthropic": True, "openai": True})
+os.environ["ANTHROPIC_ADMIN_KEY"] = "sk-ant-admin01-env"
+check("the entered key wins over .env", pu.admin_key("anthropic") == GOOD)
+os.environ.pop("ANTHROPIC_ADMIN_KEY")
+r = c.delete(URL, json={"provider": "anthropic"})
+check("removing one leaves the other", r.json["configured"] == {"anthropic": False, "openai": True}, r.text)
 
 print("\n%d failed" % len(failures) if failures else "\nall passed")
 sys.exit(1 if failures else 0)

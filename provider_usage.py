@@ -7,7 +7,10 @@ reports. This module pulls those reports per API key and per hour and subtracts 
 and hour; what's left is "unaccounted".
 
 Keys: ANTHROPIC_ADMIN_KEY (sk-ant-admin01-..., Claude Console > Settings > Admin keys) and OPENAI_ADMIN_KEY
-(sk-admin-..., OpenAI platform > Organization > Admin keys) in procmon's .env. Regular API keys can't read usage.
+(sk-admin-..., OpenAI platform > Organization > Admin keys). Regular API keys can't read usage. The owner enters them on
+Usage > AI API, on the web or in the iPhone app (asked 12/26: "can you make a space in procmon where i can enter it").
+They're kept in ~/.config/procmon/admin_keys.json, readable by the owner's account only, and never in this process's
+environment (the apps procmon starts inherit that), a log or a reply. One in procmon's .env works too; the entered one wins.
 
 Matching: the shim records a redacted hint of the key each call used, in Anthropic's own format (first 16 characters,
 "...", last 4 -- what the Console shows, never the key). A call procmon relayed is billed to procmon's own key and is
@@ -29,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from sqlalchemy import text
 
@@ -53,7 +57,7 @@ def _month_starts(now=None):
 def _daily_start(now):
     """Daily buckets reach back to the start of last month (and at least 30 days)."""
     return min(_month_starts(now)[1], (now - timedelta(days=30)).replace(hour=0, minute=0, second=0, microsecond=0))
-_state = {"at": 0.0, "data": None, "running": False}
+_state = {"at": 0.0, "data": None, "running": False, "epoch": 0}      # epoch: a report read with an old key is dropped
 _lock = threading.Lock()
 
 
@@ -71,8 +75,86 @@ def hints_match(a, b):
     return n >= 3 and sa[-n:] == sb[-n:] and (pa.startswith(pb) or pb.startswith(pa))
 
 
+KEYS_FILE = Path.home() / ".config" / "procmon" / "admin_keys.json"
+# provider -> .env name, how its admin keys start, its name, a free read that only an admin key can do
+ADMIN = {"anthropic": ("ANTHROPIC_ADMIN_KEY", "sk-ant-admin", "Claude", "https://api.anthropic.com/v1/organizations/api_keys"),
+         "openai": ("OPENAI_ADMIN_KEY", "sk-admin-", "OpenAI", "https://api.openai.com/v1/organization/projects")}
+_keys_lock = threading.Lock()
+
+
+def _saved_keys():
+    try:
+        data = json.loads(KEYS_FILE.read_text())
+        return {p: k for p, k in data.items() if p in ADMIN and isinstance(k, str) and k}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def admin_key(provider):
+    return _saved_keys().get(provider) or os.environ.get(ADMIN[provider][0]) or None
+
+
 def configured():
-    return {"anthropic": bool(os.environ.get("ANTHROPIC_ADMIN_KEY")), "openai": bool(os.environ.get("OPENAI_ADMIN_KEY"))}
+    return {p: bool(admin_key(p)) for p in ADMIN}
+
+
+def key_source():
+    """Where each admin key is from: "entered" (the page or the app, which can remove it), "env", or None."""
+    saved = _saved_keys()
+    return {p: "entered" if saved.get(p) else "env" if os.environ.get(ADMIN[p][0]) else None for p in ADMIN}
+
+
+def _write_keys(keys):
+    KEYS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = KEYS_FILE.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)                 # so the new file gets its own permissions, never a leftover's
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(keys, f)
+    os.replace(tmp, KEYS_FILE)
+
+
+def _headers(provider, key):
+    return {"x-api-key": key, "anthropic-version": "2023-06-01"} if provider == "anthropic" else {"Authorization": "Bearer " + key}
+
+
+def save_key(provider, key):
+    """Checks the key with the provider (a free read), then keeps it. Raises ValueError with words for the owner; no
+    message ever holds the key."""
+    if provider not in ADMIN:
+        raise ValueError("Pick Claude or OpenAI.")
+    _env, prefix, name, url = ADMIN[provider]
+    key = key.strip() if isinstance(key, str) else ""
+    if not key:
+        raise ValueError("Paste the key first.")
+    if not re.fullmatch(r"[\x21-\x7e]{20,400}", key):
+        raise ValueError("That doesn't look like a whole key. Copy it again and paste it here.")
+    if not key.startswith(prefix):
+        raise ValueError("That isn't a %s admin key: those start with %s. A regular API key can't read what's billed." % (name, prefix))
+    try:
+        _get(url, {"limit": 1}, _headers(provider, key))
+    except RuntimeError as e:
+        words = str(e).replace(key, "the key")
+        if re.search(r"answered 40[13]", words):
+            raise ValueError("%s didn't accept that key. Check that it's an admin key and still active." % name) from None
+        raise ValueError("Couldn't check the key, so it isn't saved: %s" % words) from None
+    with _keys_lock:
+        _write_keys(dict(_saved_keys(), **{provider: key}))
+    _forget()
+
+
+def remove_key(provider):
+    with _keys_lock:
+        keys = _saved_keys()
+        if keys.pop(provider, None):
+            _write_keys(keys)
+    _forget()
+
+
+def _forget():
+    """The next read asks the providers again."""
+    with _lock:
+        _state.update(at=0.0, data=None, epoch=_state["epoch"] + 1)
 
 
 def _get(url, params, headers):
@@ -112,8 +194,7 @@ def _floor_hour(now):
 # ---- Anthropic -------------------------------------------------------------------------------------------------------
 
 def _anthropic():
-    key = os.environ["ANTHROPIC_ADMIN_KEY"]
-    headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    headers = _headers("anthropic", admin_key("anthropic"))
     base = "https://api.anthropic.com/v1/organizations"
     keys, after = [], None
     for _ in range(10):
@@ -156,8 +237,7 @@ def _anthropic():
 # ---- OpenAI ----------------------------------------------------------------------------------------------------------
 
 def _openai():
-    key = os.environ["OPENAI_ADMIN_KEY"]
-    headers = {"Authorization": "Bearer " + key}
+    headers = _headers("openai", admin_key("openai"))
     base = "https://api.openai.com/v1/organization"
     keys = []
     try:
@@ -341,6 +421,8 @@ def _reconcile(provider, report):
 
 
 def refresh():
+    with _lock:
+        epoch = _state["epoch"]
     out = {"configured": configured(), "providers": {}, "errors": {}, "at": datetime.now(timezone.utc).isoformat()}
     for provider, fetch in (("anthropic", _anthropic), ("openai", _openai)):
         if not out["configured"][provider]:
@@ -351,7 +433,8 @@ def refresh():
             log.warning("provider usage %s: %s", provider, e)
             out["errors"][provider] = str(e)
     with _lock:
-        _state.update(at=time.time(), data=out)
+        if epoch == _state["epoch"]:
+            _state.update(at=time.time(), data=out)
     return out
 
 

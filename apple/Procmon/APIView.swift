@@ -23,13 +23,13 @@ struct APISection: View {
             Card(title: "Recorded by procmon") {
                 Text(Fmt.spend(uses.total.cost)).font(.system(size: 34, weight: .bold, design: .rounded))
                     .foregroundStyle(PM.text).monospacedDigit()
-                Text("spent on AI calls by your apps in \(when)").font(.subheadline).foregroundStyle(PM.muted)
+                Text("recorded from your apps' AI calls in \(when)").font(.subheadline).foregroundStyle(PM.muted)
                 HStack {
                     Stat(value: Fmt.count(uses.total.calls), label: "Calls")
                     Stat(value: Fmt.tokens(uses.total.tokens), label: "Tokens")
                     Stat(value: "\(uses.total.apps)", label: "Apps")
                 }
-                Text("Counts your apps and the Python scripts run on this Mac. Calls from another computer aren't counted.")
+                Text("Counts your apps and the Python scripts run on this Mac. Scripts run by hand before December 26 are missing, so your bill can be higher. The full amount is under Billed to your keys.")
                     .font(.caption).foregroundStyle(PM.faint)
             }
             NavigationLink { CallLogView(window: uses.window) } label: {
@@ -46,7 +46,7 @@ struct APISection: View {
                 }
             }.buttonStyle(.plain)
             if let error { Text(error).font(.caption).foregroundStyle(PM.amber) }
-            BilledCards(billed: billed, window: uses.window, error: billedError)
+            BilledCards(billed: billed, window: uses.window, error: billedError, reload: reload)
             let peak = uses.projects.map(\.cost).max() ?? 0
             ForEach(uses.projects) { app in
                 APIAppCard(app: app, uses: uses.uses.filter { $0.project_id == app.project_id }, window: uses.window, peak: peak,
@@ -59,10 +59,79 @@ struct APISection: View {
     }
 }
 
+/// Pasting a provider's admin key (asked 12/26). It goes straight to procmon, which checks and keeps it; the phone doesn't.
+private struct AdminKeyEntry: View {
+    var provider: String
+    var reload: () async -> Void
+    @State private var key = ""
+    @State private var working = false
+    @State private var error: String?
+
+    private var page: (name: String, url: URL) {
+        provider == "openai"
+            ? ("OpenAI platform › Organization › Admin keys", URL(string: "https://platform.openai.com/settings/organization/admin-keys")!)
+            : ("Claude Console › Settings › Admin keys", URL(string: "https://platform.claude.com/settings/admin-keys")!)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().overlay(PM.card2)
+            Text("\(Fmt.provider(provider)) admin key").font(.subheadline.weight(.medium)).foregroundStyle(PM.text)
+            Link(page.name, destination: page.url).font(.caption)
+            HStack {
+                SecureField(provider == "openai" ? "sk-admin-…" : "sk-ant-admin01-…", text: $key)
+                    .textContentType(.none).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .submitLabel(.done).onSubmit(save)
+                    .padding(10).background(PM.card2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityLabel("\(Fmt.provider(provider)) admin key")
+                Button(working ? "Checking…" : "Save", action: save).buttonStyle(.borderedProminent).disabled(working || key.isEmpty)
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(PM.red) }
+        }
+    }
+
+    private func save() {
+        guard !working, !key.isEmpty else { return }
+        working = true
+        error = nil
+        Task {
+            defer { working = false }
+            do {
+                _ = try await API.request("/api/ai/admin-key", method: "POST", body: ["provider": provider, "key": key], timeout: 45)
+                key = ""
+                await reload()
+            } catch { self.error = (error as? APIError)?.message ?? "Couldn't reach procmon, so the key isn't saved." }
+        }
+    }
+}
+
+private struct AdminKeyRemove: View {
+    var provider: String
+    var reload: () async -> Void
+    @State private var asking = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button("Remove \(Fmt.provider(provider)) admin key") { asking = true }.font(.caption)
+                .confirmationDialog("Remove the \(Fmt.provider(provider)) admin key?", isPresented: $asking, titleVisibility: .visible) {
+                    Button("Remove", role: .destructive) {
+                        Task {
+                            do { _ = try await API.request("/api/ai/admin-key", method: "DELETE", body: ["provider": provider]); await reload() }
+                            catch { self.error = (error as? APIError)?.message ?? "Couldn't remove it." }
+                        }
+                    }
+                } message: { Text("The key stays active until you delete it at \(Fmt.provider(provider)).") }
+            if let error { Text(error).font(.caption).foregroundStyle(PM.red) }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 private struct BilledCards: View {
     var billed: AIBilled?
     var window: String
     var error: String?
+    var reload: () async -> Void
 
     var body: some View {
         if let b = billed {
@@ -78,9 +147,15 @@ private struct BilledCards: View {
                 Card(title: "Billed to your keys") {
                     Text("Not connected for \(missing.map(Fmt.provider).joined(separator: " or "))")
                         .font(.headline).foregroundStyle(PM.text)
-                    Text("To see everything billed, including calls procmon didn't record, add \(missing.map { $0 == "openai" ? "OPENAI_ADMIN_KEY" : "ANTHROPIC_ADMIN_KEY" }.joined(separator: " and ")) to procmon's settings file on the Mac and restart procmon. Usage › AI API on the web says where to get each one.")
+                    Text("An admin key lets procmon read the full amount from each provider's own report, including calls it didn't record.")
                         .font(.caption).foregroundStyle(PM.muted)
+                    ForEach(missing, id: \.self) { AdminKeyEntry(provider: $0, reload: reload) }
+                    Text("procmon checks the key with the provider, then keeps it on your Mac only. It isn't shown again.")
+                        .font(.caption).foregroundStyle(PM.faint)
                 }
+            }
+            ForEach(b.configured.keys.sorted().filter { (b.key_source?[$0] ?? nil) == "entered" }, id: \.self) {
+                AdminKeyRemove(provider: $0, reload: reload)
             }
         } else if let error {
             Text("Couldn't load what's billed to your keys. \(error)").font(.caption).foregroundStyle(PM.amber)

@@ -318,6 +318,7 @@ struct AIBilled: Decodable {
         var windows: [String: Win]; var hourly: [Hour]; var cost_note: String?; var drip_hours: Int; var hours: Int
     }
     var configured: [String: Bool]
+    var key_source: [String: String?]?          // "entered" here or on the web, "env", or none
     var providers: [String: Provider]
     var errors: [String: String]
 }
