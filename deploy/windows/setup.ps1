@@ -8,7 +8,8 @@
 #   Postgres 16  the portable zip, in LOCALAPPDATA\procmon-node, listening on localhost:<PgPort> only
 #   procmon      %USERPROFILE%\Development\procmon with its own venv, started at login from the Startup folder
 #
-# Re-running is safe: every step checks first. Usage (PowerShell):
+# Normally run by deploy/install.ps1, which the hub's dashboard hands out (Add a machine); it also writes procmon's
+# .env when there is none. Re-running is safe: every step checks first. Usage (PowerShell):
 #   .\setup.ps1 -Bundle <url or path of bundle.zip> [-PgPort 5433]
 # The bundle (made on the Mac by deploy/make_bundle.py) holds procmon, the projects being moved, and a SQL dump of
 # their schemas. Secrets are not in it: each project's .env is written separately.
@@ -151,6 +152,20 @@ foreach ($req in Get-ChildItem $Root -Filter requirements.txt -Depth 1 -File) {
     }
     & $venvPy -m pip install -q --disable-pip-version-check -r $req.FullName
     if ($LASTEXITCODE -ne 0) { throw "pip install failed for $($req.Directory.Name)" }
+}
+
+# ---- procmon's settings (a new random password; .env is never replaced) -------------------------------------------
+$EnvF = Join-Path $Root "procmon\.env"
+if ((Test-Path (Join-Path $Root "procmon\app.py")) -and -not (Test-Path $EnvF)) {
+    Step "Writing procmon's settings"
+    $rnd = { & $Py -c "import secrets; print(secrets.token_urlsafe(24))" }
+    @(
+        "PROCMON_PASSWORD=$(& $rnd)", "FLASK_SECRET_KEY=$(& $rnd)",
+        "PROCMON_DATABASE_URL=postgresql+psycopg2://admin@127.0.0.1:$PgPort/postgres",
+        "PROCMON_PORT=8600", "PROCMON_HOST=127.0.0.1", "PROCMON_BASE_URL=http://127.0.0.1:8600",
+        "PROCMON_MACHINE=$env:COMPUTERNAME", "PROCMON_ROLE=standby", "PROCMON_PROJECTS_ROOT=$Root",
+        "PROCMON_PYTHON=$Py", "PROCMON_LOG_DIR=$(Join-Path $Base 'logs')"
+    ) | Set-Content -Encoding ASCII $EnvF
 }
 
 # ---- start at login, and now ---------------------------------------------------------------------------------------

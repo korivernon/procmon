@@ -236,3 +236,14 @@ class AiRoute(Base):
     model = Column(String, nullable=True)
     note = Column(Text, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class NodeLink(Base):
+    """A machine linked to this hub (link.py): it calls in with a token; only the token's sha256 is kept."""
+    __tablename__ = "node_links"
+    __table_args__ = {"schema": "procmon"}
+
+    name = Column(String, primary_key=True)
+    token_hash = Column(String, nullable=False)
+    platform = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)

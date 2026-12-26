@@ -152,16 +152,29 @@ def _status_of(name: str) -> dict:
 @bp.route("/api/nodes")
 @login_required
 def hub_nodes():
-    names = list(configured())
+    from procmon import link
+    linked = link.statuses()
+    names = [n for n in configured() if n not in {l["name"] for l in linked}]
     if not names:
-        return jsonify([])
+        return jsonify(linked)
     with ThreadPoolExecutor(max_workers=min(8, len(names))) as ex:
-        return jsonify(list(ex.map(_status_of, names)))
+        return jsonify(linked + list(ex.map(_status_of, names)))
+
+
+def _linked(name: str) -> bool:
+    from procmon import link
+    return name in link.linked_names()
 
 
 @bp.route("/nodes/<name>/processes/<process_id>/<action>", methods=["POST"])
 @login_required
 def hub_action(name, process_id, action):
+    if action in ACTIONS and _linked(name):
+        from procmon import link
+        out = link.send(name, {"type": "action", "process_id": process_id, "action": action})
+        out.pop("status", None)
+        code = out.pop("http", 200 if out.get("ok") else 502)
+        return jsonify(out), code
     if name not in configured():
         return jsonify({"ok": False, "error": "no such machine"}), 404
     if action not in ACTIONS:
@@ -177,6 +190,10 @@ def hub_action(name, process_id, action):
 @bp.route("/nodes/<name>/processes/<process_id>/logs")
 @login_required
 def hub_logs(name, process_id):
+    if _linked(name):
+        from procmon import link
+        out = link.send(name, {"type": "logs", "process_id": process_id, "lines": request.args.get("lines", 200)})
+        return jsonify({"log": out.get("log") or f"({out.get('error', 'no log')})"}), out.get("http", 200)
     if name not in configured():
         return jsonify({"error": "no such machine"}), 404
     try:

@@ -130,6 +130,8 @@ if not app.secret_key:
         "python3 -c \"import secrets; print(secrets.token_hex(32))\""
     )
 nodes.register(app)       # /node/api/* (this machine, to a hub) and /api/nodes (other machines, here)
+from procmon import link
+link.register(app)        # machines that call in to this hub: install links, poll, update (link.py)
 
 RECONCILE_INTERVAL_SECONDS = 15
 CRASH_LOOP_WINDOW_MINUTES = 5
@@ -1469,6 +1471,7 @@ def create_app():
     threading.Thread(target=usage_tracker.sample_loop, daemon=True).start()
     threading.Thread(target=claude_usage.watch_loop, daemon=True).start()  # reads transcripts (~15s cold), asks for tips
     native.start()          # Live Activity pushes for the iPhone app (needs the APNs key; a no-op without it)
+    link.start(app)         # a linked machine: keep a line open to the hub (PROCMON_HUB_URL/TOKEN)
     return app
 
 

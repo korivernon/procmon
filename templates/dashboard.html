@@ -31,6 +31,12 @@
     .node .proc .acts { gap: 8px; margin-left: auto; }
     .node .proc .acts button { padding: 7px 10px; font-size: 0.8rem; min-height: 34px; }
   }
+  .machines-h { display: flex; align-items: center; gap: 10px; margin: 26px 0 10px; }
+  .machines-h h2 { margin: 0; flex: 1; }
+  .node .ver { font-size: 0.74rem; }
+  #add-machine pre { white-space: pre-wrap; word-break: break-all; font-size: 0.78rem; background: var(--track, rgba(127,127,127,.12));
+    padding: 10px; border-radius: 8px; margin: 4px 0 2px; user-select: all; }
+  #add-machine { width: min(720px, 96vw); }
   #node-log pre { max-height: 60vh; overflow: auto; font-size: 0.75rem; white-space: pre-wrap; word-break: break-all; margin: 0; }
   #node-log { width: min(900px, 96vw); }
 </style>
@@ -88,7 +94,14 @@
   {% if not projects %}<div class="empty">No projects yet. Add one to start managing its processes.</div>{% endif %}
 </div>
 
+<div class="machines-h" id="machines"><h2>Other machines</h2>
+  <button type="button" class="ghost sm" id="add-machine-btn">Add a machine</button></div>
 <div id="nodes"></div>
+
+<dialog id="add-machine">
+  <div class="dlg-h"><h2>Add a machine</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
+  <div class="dlg-b" id="add-machine-b">Making a link…</div>
+</dialog>
 
 <dialog id="node-log">
   <div class="dlg-h"><h2 id="node-log-t">Log</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
@@ -191,9 +204,13 @@ function drawNodes(nodes) {
   const box = document.getElementById("nodes");
   if (document.querySelector("#nodes button[disabled]")) return;      // an action is in flight: draw after it
   box.innerHTML = nodes.map(n => {
-    const head = `<div class="node-h"><span class="dot ${n.ok ? "green" : "red"}"></span><h2>${esc(n.name)}</h2>
-      <span class="chip ${n.ok ? "" : "red"}">${n.ok ? esc(n.role || "") + (n.ms ? " · " + n.ms + " ms" : "") : "unreachable"}</span>
-      <a class="small" href="${esc(n.url)}" target="_blank" rel="noopener">open ↗</a></div>`;
+    const old = n.linked && n.ok && n.version && n.hub_version && n.version !== n.hub_version;
+    const head = `<div class="node-h" id="node-${esc(n.name)}"><span class="dot ${n.ok ? "green" : "red"}"></span><h2>${esc(n.name)}</h2>
+      <span class="chip ${n.ok ? "" : "red"}">${n.ok ? esc(n.role || "") + (n.ms ? " · " + n.ms + " ms" : "") : (n.linked ? "offline" : "unreachable")}</span>
+      ${n.linked ? `<span class="ver muted" title="procmon version">${esc(n.version || "")}</span>
+        ${old ? `<button type="button" class="primary sm" data-node-update="${esc(n.name)}">Update to ${esc(n.hub_version)}</button>` : ""}
+        <button type="button" class="ghost sm" data-node-remove="${esc(n.name)}">Remove</button>`
+        : `<a class="small" href="${esc(n.url)}" target="_blank" rel="noopener">open ↗</a>`}</div>`;
     if (!n.ok) return `<div class="section node">${head}<div class="muted small">${esc(n.error)}</div></div>`;
     const cards = (n.projects || []).map(proj => `<div class="card proj">
         <div class="proj-h"><span class="dot ${esc(proj.status)}"></span><span class="name grow ellipsis">${esc(proj.name)}</span></div>
@@ -209,6 +226,26 @@ async function refreshNodes() {
   try { const r = await fetch("/api/nodes"); if (r.ok) drawNodes(await r.json()); } catch (e) { /* next poll */ }
 }
 document.getElementById("nodes").addEventListener("click", async ev => {
+  const upd = ev.target.closest("button[data-node-update]"), rem = ev.target.closest("button[data-node-remove]");
+  if (upd) {
+    const node = upd.dataset.nodeUpdate;
+    if (!confirm(`Update procmon on ${node}? It restarts procmon there; the apps it runs keep running.`)) return;
+    upd.disabled = true; upd.textContent = "Updating…";
+    let body = {};
+    try { body = await (await fetch(`/api/nodes/${encodeURIComponent(node)}/update`, {method: "POST"})).json(); } catch (e) { body = {error: "No answer"}; }
+    upd.disabled = false;
+    pm.toast(body.ok ? `${node}: updated to ${body.version}, restarting` : `${node}: ${body.error || "update failed"}`, !body.ok);
+    setTimeout(refreshNodes, 8000);
+    return;
+  }
+  if (rem) {
+    const node = rem.dataset.nodeRemove;
+    if (!confirm(`Remove ${node} from this dashboard? procmon keeps running there, unlinked, until you add it again.`)) return;
+    const r = await fetch(`/api/nodes/${encodeURIComponent(node)}`, {method: "DELETE"});
+    pm.toast(r.ok ? `${node} removed` : `${node}: couldn't remove`, !r.ok);
+    refreshNodes();
+    return;
+  }
   const btn = ev.target.closest("button[data-node]");
   if (!btn) return;
   const {node, pid, act, name} = btn.dataset;
@@ -237,5 +274,21 @@ document.getElementById("nodes").addEventListener("click", async ev => {
 });
 refreshNodes();
 setInterval(refreshNodes, 15000);
+// ---- Add a machine (link.py): a one-time install line per kind of computer
+document.getElementById("add-machine-btn").addEventListener("click", async () => {
+  const dlg = document.getElementById("add-machine"), box = document.getElementById("add-machine-b");
+  box.textContent = "Making a link…";
+  dlg.showModal();
+  try {
+    const r = await fetch("/api/nodes/invite", {method: "POST"});
+    const d = await r.json();
+    box.innerHTML = `<p class="small muted" style="margin-top:0">Paste the line for that computer into its Terminal (PowerShell on Windows).
+      It installs procmon with its own Python and database, starts it at sign-in, and links it here. The link works once, for ${d.minutes} minutes.
+      Running it on a machine that already has procmon upgrades it. KVMDPROVIDER is refused.</p>
+      <div class="small"><b>Mac</b></div><pre>${esc(d.commands.mac)}</pre>
+      <div class="small"><b>Linux</b></div><pre>${esc(d.commands.linux)}</pre>
+      <div class="small"><b>Windows</b> (PowerShell)</div><pre>${esc(d.commands.windows)}</pre>`;
+  } catch (e) { box.textContent = "Couldn't make a link: " + e; }
+});
 </script>
 {% endblock %}
