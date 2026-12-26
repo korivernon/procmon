@@ -247,3 +247,12 @@ class NodeLink(Base):
     token_hash = Column(String, nullable=False)
     platform = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class NodeInvite(Base):
+    """A one-time code for adding a machine (link.py); made on the dashboard or by `python -m procmon.link invite`."""
+    __tablename__ = "node_invites"
+    __table_args__ = {"schema": "procmon"}
+
+    code = Column(String, primary_key=True)
+    expires_at = Column(DateTime, nullable=False)

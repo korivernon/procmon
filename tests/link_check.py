@@ -42,6 +42,8 @@ def check(label, ok, detail=""):
 
 with get_session() as db:
     NodeLink.__table__.create(db.get_bind(), checkfirst=True)
+    from procmon.models import NodeInvite
+    NodeInvite.__table__.create(db.get_bind(), checkfirst=True)
 
 server = make_server("127.0.0.1", 18620, app, threaded=True)
 threading.Thread(target=server.serve_forever, daemon=True).start()

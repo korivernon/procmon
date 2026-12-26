@@ -85,7 +85,6 @@ def version() -> str:
 
 # ============================================================================ hub side
 
-_codes: dict[str, float] = {}           # one-time join codes -> expiry (memory: a hub restart drops them)
 _nodes: dict[str, dict] = {}            # name -> {"status", "seen", "queue", "results", "cond"}
 _lock = threading.Lock()
 
@@ -101,12 +100,33 @@ def _hub_url() -> str:
     return os.environ.get("PROCMON_BASE_URL", "").rstrip("/") or request.host_url.rstrip("/")
 
 
+def new_code() -> str:
+    from procmon.db import get_session
+    from procmon.models import NodeInvite
+    code = secrets.token_urlsafe(9)
+    with get_session() as db:
+        db.query(NodeInvite).filter(NodeInvite.expires_at < datetime.utcnow()).delete()
+        db.add(NodeInvite(code=code, expires_at=datetime.utcnow() + timedelta(minutes=CODE_MINUTES)))
+        db.commit()
+    return code
+
+
 def _code_ok(code: str) -> bool:
-    now = time.time()
-    with _lock:
-        for c in [c for c, exp in _codes.items() if exp < now]:
-            _codes.pop(c, None)
-        return bool(code) and code in _codes
+    from procmon.db import get_session
+    from procmon.models import NodeInvite
+    if not code:
+        return False
+    with get_session() as db:
+        row = db.get(NodeInvite, code)
+        return bool(row and row.expires_at > datetime.utcnow())
+
+
+def _use_code(code: str) -> None:
+    from procmon.db import get_session
+    from procmon.models import NodeInvite
+    with get_session() as db:
+        db.query(NodeInvite).filter(NodeInvite.code == code).delete()
+        db.commit()
 
 
 def _linked_name() -> str | None:
@@ -127,9 +147,7 @@ def _linked_name() -> str | None:
 @bp.route("/api/nodes/invite", methods=["POST"])
 @login_required
 def invite():
-    code = secrets.token_urlsafe(9)
-    with _lock:
-        _codes[code] = time.time() + CODE_MINUTES * 60
+    code = new_code()
     hub = _hub_url()
     return jsonify({"code": code, "minutes": CODE_MINUTES, "commands": {
         "mac": f"curl -fsSL '{hub}/install.sh?code={code}' | bash",
@@ -193,8 +211,7 @@ def join():
         link.created_at = datetime.utcnow()
         db.add(link)
         db.commit()
-    with _lock:
-        _codes.pop(code, None)
+    _use_code(code)
     return jsonify({"name": name, "token": token, "hub": _hub_url()})
 
 
@@ -463,5 +480,12 @@ if __name__ == "__main__":
         _join_cli(sys.argv[2:])
     elif len(sys.argv) == 2 and sys.argv[1] == "name":
         print(_machine_name())
+    elif len(sys.argv) == 2 and sys.argv[1] == "invite":
+        # on the hub, with its .env loaded: a one-time code without signing in to the dashboard
+        from procmon.db import get_session
+        from procmon.models import NodeInvite
+        with get_session() as db:
+            NodeInvite.__table__.create(db.get_bind(), checkfirst=True)
+        print(new_code())
     else:
-        sys.exit("usage: python -m procmon.link join HUB CODE ENV_FILE [MACHINE] | name")
+        sys.exit("usage: python -m procmon.link join HUB CODE ENV_FILE [MACHINE] | name | invite")
