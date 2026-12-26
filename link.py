@@ -151,7 +151,8 @@ def invite():
     hub = _hub_url()
     return jsonify({"code": code, "minutes": CODE_MINUTES, "commands": {
         "mac": f"curl -fsSL '{hub}/install.sh?code={code}' | bash",
-        "linux": f"curl -fsSL '{hub}/install.sh?code={code}' | bash",
+        # python3, not curl: a minimal Ubuntu (birkbluff) has no curl
+        "linux": f"python3 -c \"import urllib.request as u; print(u.urlopen(u.Request('{hub}/install.sh?code={code}', headers={{'User-Agent': 'procmon-install'}})).read().decode())\" | bash",
         "windows": f"irm '{hub}/install.ps1?code={code}' | iex"}})
 
 

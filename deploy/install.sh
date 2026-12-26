@@ -19,7 +19,9 @@ esac
 echo "== procmon for $NAME, linked to $HUB"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-curl -fsSL "$HUB/node-link/bundle?code=$CODE" -o "$tmp/procmon.zip"
+if command -v curl >/dev/null; then curl -fsSL "$HUB/node-link/bundle?code=$CODE" -o "$tmp/procmon.zip"
+else python3 -c 'import sys, urllib.request as u; open(sys.argv[2], "wb").write(u.urlopen(u.Request(sys.argv[1], headers={"User-Agent": "procmon-install"})).read())' \
+       "$HUB/node-link/bundle?code=$CODE" "$tmp/procmon.zip"; fi
 python3 -I -m zipfile -e "$tmp/procmon.zip" "$tmp/x"
 bash "$tmp/x/projects/procmon/deploy/$OS/setup.sh" "$tmp/procmon.zip"
 
