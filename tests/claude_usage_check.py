@@ -134,4 +134,32 @@ with tempfile.TemporaryDirectory() as root:
     assert cu._reset_at(t, "resets 2pm") == datetime(2026, 12, 5, 19, 0, tzinfo=timezone.utc)   # already past: tomorrow
     assert cu._reset_at(t, "no time here") is None
 
+# prices (12/27: replies on Opus 5.6 and Sonnet 5.6 had none, so the page said 0% and $0)
+from procmon import ai_recap, ai_usage as au
+M = 1_000_000
+assert au.cost_of("claude-opus-5-6", M, M, 0, M, 0) == 24.2 and au.cost_of("claude-sonnet-5-6", M, M, 0, M, 0) == 12.1
+assert au.claude_code_cost("claude-opus-5-6", {"cache_creation_input_tokens": M, "cache_creation": {"ephemeral_1h_input_tokens": M}}) == 8
+assert au.claude_code_cost("claude-opus-5-6", {"cache_creation_input_tokens": M}) == 5
+assert au.cost_of("claude-haiku-5-5", M, 0, 0, 0, 0) == 0.1 and au.cost_of("claude-haiku-5-5", M, 0, 0, 0, 0, one_call=True) == 0.5
+assert au.is_free("ahia", "x") and au.is_free("127.0.0.1", "tiny-vl") and not au.is_free("127.0.0.1", "claude-opus-5-6")
+assert not au.is_free("anthropic", "new") and not au.is_free(None, "new") and not au.is_free("8.8.8.8", "new")
+
+# a model with no price is said to be missing, never shown as 0% or $0
+_now = datetime(2026, 12, 27, 18, 0, tzinfo=timezone.utc)
+_was = cu.refresh, cu.windows, cu.limit_estimate, cu.tip_for
+try:
+    cu.refresh, cu.tip_for = (lambda: None), (lambda *a, **k: None)
+    cu.limit_estimate = lambda ws=None, override=None: {"limit": 100.0, "basis": "test", "readings": []}
+    for used, pct, line in ((0.0, None, "isn't known"), (30.0, 30.0, "At least 30% of the limit")):
+        w = {"start": _now - timedelta(hours=2), "end": _now + timedelta(hours=3), "used": used, "responses": 9, "unpriced": 4,
+             "no_price": {"claude-new-9"}, "models": {}, "projects": {}, "sessions": {"a"}, "times": [(_now, used)], "hit": None}
+        cu.windows = lambda w=w: [w]
+        s = cu.summary(_now)
+        assert s["pct"] == pct and line in s["line"] and "claude-new-9" in s["sub"], s
+finally:
+    cu.refresh, cu.windows, cu.limit_estimate, cu.tip_for = _was
+assert ai_recap._cc({"total": 0, "models": {"m": {"unpriced": 3}}}) == "not known"
+assert ai_recap._cc({"total": 5, "models": {"m": {"unpriced": 3}}}).endswith("or more")
+assert "or more" not in ai_recap._cc({"total": 5, "models": {"m": {"unpriced": 0}}})
+
 print("claude_usage ok")

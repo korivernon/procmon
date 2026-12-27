@@ -1,6 +1,7 @@
 """AI usage across every project procmon manages, and the levers that turn it off. Fed by ai_shim inside each app."""
 from __future__ import annotations
 
+import ipaddress
 import logging
 import threading
 import time
@@ -19,23 +20,27 @@ SEEN_WITHIN_SECONDS = 60
 _STATUSES = {"ok", "error", "blocked"}
 
 # USD per million tokens: (input, output, cache read or None for input x CACHE_READ_MULTIPLIER). Anthropic list
-# prices; the 5.x rows were checked against the claude-api reference on 2026-11-07. A model not listed gets cost NULL
-# and shows as unpriced rather than a guess.
+# prices, checked against platform.claude.com/docs/en/about-claude/pricing on 2026-12-27. A model not listed gets cost
+# NULL and shows as unpriced rather than a guess.
 PRICES = {
     "claude-haiku-4-5-20251001": (1.00, 5.00, None),
     "claude-haiku-4-5": (1.00, 5.00, None),
     "claude-haiku-5-5": (0.10, 0.50, None),
     "claude-sonnet-5": (2.00, 10.00, None),
-    "claude-sonnet-5-5": (2.00, 10.00, 0.20),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+    "claude-sonnet-5-6": (2.00, 10.00, 0.10),
     "claude-opus-4-8": (5.00, 25.00, None),
     "claude-opus-5": (5.00, 25.00, None),
     "claude-opus-5-5": (4.00, 20.00, 0.20),
+    "claude-opus-5-6": (4.00, 20.00, 0.20),
     "claude-fable-5": (10.00, 50.00, None),
     "claude-fable-5-1": (10.00, 50.00, 0.25),
     "claude-fable-5-2": (8.00, 40.00, 0.20),          # claude-api reference, 2026-12-04
 }
 PRICES["gpt-4o-mini-tts"] = (0.60, 12.00, None)    # OpenAI's voice in ahïa; tokens estimated in ai_shim (it reports none)
 CACHE_WRITE_MULTIPLIER = 1.25
+CACHE_WRITE_1H_MULTIPLIER = 2.0       # Claude Code keeps its cache for an hour
+LONG_PROMPT = {"claude-haiku-5-5": (100_000, 5)}   # past this many prompt tokens a call pays this many times the price
 CACHE_READ_MULTIPLIER = 0.10
 WEB_SEARCH_COST = 0.01
 
@@ -53,15 +58,47 @@ def valid_project_id(value) -> bool:
         return False
 
 
-def cost_of(model, input_tokens, output_tokens, cache_write, cache_read, web_searches):
+def is_free(provider, model) -> bool:
+    """ahïa, or another model running on the owner's own machines. A Claude or OpenAI model behind a local address (a
+    pass-through) still costs money."""
+    if provider == "ahia":
+        return True
+    if not provider or model in PRICES or str(model or "").startswith(("claude", "gpt", "o1", "o3", "o4")):
+        return False
+    if provider == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(provider)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private
+
+
+def claude_code_cost(model, usage):
+    """One Claude Code reply's usage at list prices. None = no price known."""
+    written = usage.get("cache_creation_input_tokens") or 0
+    hour = min((usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0, written)
+    return cost_of(model, usage.get("input_tokens") or 0, usage.get("output_tokens") or 0, written,
+                   usage.get("cache_read_input_tokens") or 0,
+                   ((usage.get("server_tool_use") or {}).get("web_search_requests")) or 0, cache_write_1h=hour, one_call=True)
+
+
+def cost_of(model, input_tokens, output_tokens, cache_write, cache_read, web_searches, cache_write_1h=0, one_call=False):
+    """cache_write_1h: the part of cache_write kept for an hour. one_call: the tokens are a single call's, so a long
+    prompt's higher price can apply (it can't be told from a sum of calls)."""
     rates = PRICES.get(model)
     if rates is None:
         return None
     rate_in, rate_out, rate_read = rates
     if rate_read is None:
         rate_read = rate_in * CACHE_READ_MULTIPLIER
-    return round((input_tokens * rate_in + output_tokens * rate_out + cache_write * rate_in * CACHE_WRITE_MULTIPLIER
-                  + cache_read * rate_read) / 1_000_000 + web_searches * WEB_SEARCH_COST, 6)
+    tokens = (input_tokens * rate_in + output_tokens * rate_out + cache_read * rate_read
+              + (cache_write - cache_write_1h) * rate_in * CACHE_WRITE_MULTIPLIER
+              + cache_write_1h * rate_in * CACHE_WRITE_1H_MULTIPLIER)
+    over, times = LONG_PROMPT.get(model, (None, 1))
+    if one_call and over and input_tokens + cache_write + cache_read > over:
+        tokens *= times
+    return round(tokens / 1_000_000 + web_searches * WEB_SEARCH_COST, 6)
 
 
 def _int(value) -> int:
@@ -117,7 +154,8 @@ def sync(body: dict) -> dict:
                 latency_ms=int(latency) if isinstance(latency, (int, float)) and 0 <= latency < 86_400_000 else None,
                 input_tokens=tokens_in, output_tokens=tokens_out, cache_write_tokens=cache_write,
                 cache_read_tokens=cache_read, web_searches=searches, created_at=when,
-                cost=0.0 if provider == "ahia" else cost_of(model, tokens_in, tokens_out, cache_write, cache_read, searches),
+                cost=0.0 if is_free(provider, model) else cost_of(model, tokens_in, tokens_out, cache_write, cache_read,
+                                                                  searches, one_call=True),
             ))
     if not body.get("outside"):
         with _seen_lock:

@@ -332,7 +332,7 @@ async function loadRecap(rebuild) {
     }
     const meta = document.getElementById("recap-meta");
     meta.textContent = r.built_at
-      ? `As of ${new Date(r.built_at).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}${r.building ? " · refreshing…" : ""} · the same report as the 5 PM email`
+      ? `As of ${new Date(r.built_at).toLocaleTimeString("en-US", {hour: "numeric", minute: "2-digit", timeZone: "America/New_York"}) + " ET"}${r.building ? " · refreshing…" : ""} · the same report as the 5 PM email`
       : r.error ? "" : "Building the recap…";
     if (r.error && !r.html) document.getElementById("recap-body").innerHTML = `<div class="card"><b>Couldn't build the recap.</b><div class="small muted">${esc(r.error)}</div></div>`;
     if (r.building) recapTimer = setTimeout(() => loadRecap(false), 3000);
@@ -359,7 +359,7 @@ async function recapSend(start) {
       pm.toast("The recap email didn't go out", true);
     } else if (r.sent_at && meta.dataset.waiting) {
       meta.hidden = false;
-      meta.textContent = `Sent at ${new Date(r.sent_at).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}${r.to ? ` to ${r.to}` : ""}.`;
+      meta.textContent = `Sent at ${new Date(r.sent_at).toLocaleTimeString("en-US", {hour: "numeric", minute: "2-digit", timeZone: "America/New_York"}) + " ET"}${r.to ? ` to ${r.to}` : ""}.`;
       pm.toast("Recap emailed");
     }
     meta.dataset.waiting = r.sending ? "1" : "";
@@ -457,7 +457,7 @@ function renderOverview() {
 
   const sc = o.scan;
   document.getElementById("o-meta").innerHTML = `Claude Code is covered by your plan: its figures are what the same tokens would cost at API list rates (as in the 5 PM email), and each reply counts toward the project whose files it worked on. Apps are what they were billed. `
-    + (sc.scanning ? "Reading transcripts… " : sc.scanned_at ? `Transcripts read ${new Date(sc.scanned_at).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}. ` : "")
+    + (sc.scanning ? "Reading transcripts… " : sc.scanned_at ? `Transcripts read ${new Date(sc.scanned_at).toLocaleTimeString("en-US", {hour: "numeric", minute: "2-digit", timeZone: "America/New_York"}) + " ET"}. ` : "")
     + (sc.error ? `<span class="up">Last read failed: ${esc(sc.error)}</span> ` : "")
     + (sc.scanning ? "" : `<a href="#" id="o-rescan">Re-read now</a>`);
   const rs = document.getElementById("o-rescan");

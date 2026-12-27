@@ -81,9 +81,9 @@ def store(machine: str, calls: list) -> None:
                 id=str(uuid.UUID(str(c["id"]))), project_id=project_id, process_name=ran, category=use, provider=provider,
                 model=model, status=c["status"], requested_model=ai_usage._clean(c.get("requested_model")),
                 key_hint=ai_usage._clean(c.get("key_hint"), 40), latency_ms=ai_usage._int(c.get("latency_ms")) or None,
-                created_at=when, cost=0.0 if provider == "ahia" else ai_usage.cost_of(
+                created_at=when, cost=0.0 if ai_usage.is_free(provider, model) else ai_usage.cost_of(
                     model, n["input_tokens"], n["output_tokens"], n["cache_write_tokens"], n["cache_read_tokens"],
-                    n["web_searches"]), **n).on_conflict_do_nothing())
+                    n["web_searches"], one_call=True), **n).on_conflict_do_nothing())
 
 
 def _switches(names: list) -> dict:

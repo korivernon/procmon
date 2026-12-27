@@ -63,6 +63,14 @@ def _app_rows(db, start, end):
     return [{**r, **{k: int(r[k] or 0) for k in ints}, "cost": float(r["cost"] or 0)} for r in rows]
 
 
+def _cc(c):
+    """Claude Code's total, never a bare $0 when replies had no price."""
+    unpriced = any(m["unpriced"] for m in c["models"].values())
+    if unpriced and not c["total"]:
+        return "not known"
+    return f"~{_usd(c['total'])}" + (" or more" if unpriced else "")
+
+
 def _row_cost(r):
     """Stored cost, or (for rows saved before their model had a price) the cost at today's rates. None = unpriced."""
     if r["priced"] == r["calls"]:
@@ -204,8 +212,7 @@ def claude_code(start, end):
     for sid, pdir, model, u, when in seen.values():
         inp, out = u.get("input_tokens") or 0, u.get("output_tokens") or 0
         cw, cr = u.get("cache_creation_input_tokens") or 0, u.get("cache_read_input_tokens") or 0
-        ws = ((u.get("server_tool_use") or {}).get("web_search_requests")) or 0
-        cost = ai_usage.cost_of(model, inp, out, cw, cr, ws)
+        cost = ai_usage.claude_code_cost(model, u)
         mm = models[model]
         mm["responses"] += 1
         mm["inp"] += inp
@@ -323,7 +330,7 @@ def _section(title, span, a, c, days=None):
     # plain text
     t = [title.upper(), span, "",
          f"Apps (API keys): {_usd(a['total'])}   {_avg_label(a)}",
-         f"Claude Code (subscription, at API rates): ~{_usd(c['total'])}", ""]
+         f"Claude Code (subscription, at API rates): {_cc(c)}", ""]
     if notes:
         t += ["Worth a look:"] + [f"  - {n}" for n in notes] + [""]
     t.append("Apps")
@@ -368,7 +375,7 @@ def _section(title, span, a, c, days=None):
              '<table style="border-collapse:collapse;margin-bottom:16px"><tr>'
              f'<td style="padding:8px 28px 8px 0"><div style="font-size:26px;font-weight:700">{_usd(a["total"])}</div>'
              f'<div style="color:#666;font-size:13px">apps · {e(_avg_label(a))}</div></td>'
-             f'<td style="padding:8px 0"><div style="font-size:26px;font-weight:700">~{_usd(c["total"])}</div>'
+             f'<td style="padding:8px 0"><div style="font-size:26px;font-weight:700">{e(_cc(c))}</div>'
              '<div style="color:#666;font-size:13px">Claude Code at API rates</div></td></tr></table>']
     if notes:
         parts.append('<div style="background:#fff6e5;border:1px solid #f0c36d;border-radius:8px;padding:8px 12px;'
@@ -528,8 +535,8 @@ def build(now: datetime | None = None):
     clock = end.strftime("%-I:%M %p").lower().replace(":00", "")
     month_name = end.strftime("%B")
     subject = (f"AI usage {end.strftime('%a %b %-d')} · today {_usd(a_day['total'])} apps + "
-               f"~{_usd(c_day['total'])} Claude Code · 7 days {_usd(a_wk['total'])} + ~{_usd(c_wk['total'])} · "
-               f"{end.strftime('%b')} {_usd(a_mon['total'])} + ~{_usd(c_mon['total'])}")
+               f"{_cc(c_day)} Claude Code · 7 days {_usd(a_wk['total'])} + {_cc(c_wk)} · "
+               f"{end.strftime('%b')} {_usd(a_mon['total'])} + {_cc(c_mon)}")
     t1, h1 = _section("Today", f"{end.strftime('%a %b %-d')}, midnight to {clock} ET", a_day, c_day)
     tw, hw = _section("Last 7 days", f"{week.strftime('%a %b %-d')} to {end.strftime('%a %b %-d')}, {clock} ET",
                       a_wk, c_wk, days=week_days)

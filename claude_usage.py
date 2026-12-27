@@ -93,9 +93,7 @@ def _read_line(line, project):
     t = _when(d.get("timestamp"))
     if t is None:
         return
-    cost = ai_usage.cost_of(model, u.get("input_tokens") or 0, u.get("output_tokens") or 0,
-                            u.get("cache_creation_input_tokens") or 0, u.get("cache_read_input_tokens") or 0,
-                            ((u.get("server_tool_use") or {}).get("web_search_requests")) or 0)
+    cost = ai_usage.claude_code_cost(model, u)
     # a reply is logged once per content block with the same id: the last copy has the final usage
     _responses[mid] = (t, model, cost, u.get("output_tokens") or 0, d.get("sessionId") or "?", project)
 
@@ -164,13 +162,14 @@ def windows():
         if cur is None or t >= cur["end"]:
             start = _floor(t)
             cur = {"start": start, "end": start + WINDOW, "used": 0.0, "responses": 0, "unpriced": 0,
-                   "models": defaultdict(float), "projects": defaultdict(float), "sessions": set(), "times": [],
+                   "no_price": set(), "models": defaultdict(float), "projects": defaultdict(float), "sessions": set(), "times": [],
                    "hit": None, "used_at_hit": None}
             out.append(cur)
         cur["responses"] += 1
         cur["sessions"].add(sid)
         if cost is None:
             cur["unpriced"] += 1
+            cur["no_price"].add(model)
             cost = 0.0
         cur["used"] += cost
         cur["models"][model] += cost
@@ -244,6 +243,7 @@ def pace(now=None, ws=None, limit=None):
            "elapsed_min": elapsed.total_seconds() / 60, "left_min": left.total_seconds() / 60,
            "rate_now": rate, "rate_window": window_rate, "idle_min": max(idle.total_seconds(), 0) / 60,
            "sessions": len(cur["sessions"]), "hit": cur["hit"].isoformat() if cur.get("hit") else None,
+           "unpriced": cur["unpriced"], "no_price": sorted(cur["no_price"]),
            "models": dict(cur["models"]), "projects": dict(cur["projects"])}
     advice = []
     if cur.get("hit"):
@@ -368,13 +368,18 @@ def summary(now=None):
         out.update(line=f"${p['used']:,.0f} used", sub=f"Resets {_clock(datetime.fromisoformat(p['reset']))}, no limit on record yet",
                    title="Claude Code: this window")
         return out
+    resets = f"Resets {_clock(datetime.fromisoformat(p['reset']))} (in {_dur(left)})"
+    missing = f"{p['unpriced']} replies on {', '.join(p['no_price'])} aren't counted: no price known yet" if p["unpriced"] else ""
+    if missing and not p["used"] and not p.get("hit"):              # nothing to go on: unknown, never 0%
+        out.update(line="This window's use isn't known", sub=f"{resets} · {missing}", title=f"Claude Code: {missing}.")
+        return out
     out["pct"] = p["used"] / limit * 100
     if p.get("hit"):
         line = f"Limit hit · resets {_clock(datetime.fromisoformat(p['reset']))}"
     else:
-        line = f"{out['pct']:.0f}% of the limit · ${p['used']:,.0f} of ~${limit:,.0f}"
-    sub = f"Resets {_clock(datetime.fromisoformat(p['reset']))} (in {_dur(left)})"
-    if not p.get("hit") and p.get("projected") is not None:
+        line = f"{'At least ' if missing else ''}{out['pct']:.0f}% of the limit · ${p['used']:,.0f} of ~${limit:,.0f}"
+    sub = f"{resets} · {missing}" if missing else resets
+    if not missing and not p.get("hit") and p.get("projected") is not None:
         sub += (f" · at this pace the limit comes at {_clock(datetime.fromisoformat(p['hit_at']))}" if p.get("hit_at")
                 else f" · on pace for {p['projected_pct']:.0f}% by then")
     out.update(line=line, sub=sub, title=f"Claude Code: {line}. {sub}.")
