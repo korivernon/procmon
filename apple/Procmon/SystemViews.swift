@@ -58,6 +58,8 @@ struct ProjectCard: View {
     var p: ProjectStatus
     /// What was tapped; until then a yellow project, or one with something down, is open by itself (asked 12/26).
     @State private var tapped: Bool?
+    @State private var shown: ProjectStatus.Proc?
+    @State private var page = false
     private var needsLook: Bool {
         !p.processes.allSatisfy(\.elsewhere) && (PM.status(p.status) == PM.amber || p.processes.contains(where: \.isDown))
     }
@@ -65,7 +67,8 @@ struct ProjectCard: View {
 
     var body: some View {
         Card {
-            Button { withAnimation(.snappy) { tapped = !open } } label: {
+            HStack(spacing: 4) {
+              Button { page = true } label: {
                 HStack(spacing: 10) {
                     Circle().fill(dot).frame(width: 10, height: 10).shadow(color: dot.opacity(0.6), radius: 4)
                     VStack(alignment: .leading, spacing: 2) {
@@ -74,15 +77,23 @@ struct ProjectCard: View {
                     }
                     Spacer()
                     if let u = p.usage_24h, !u.isEmpty { Text(u).font(.caption).foregroundStyle(PM.faint) }
-                    Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(PM.faint)
-                        .rotationEffect(.degrees(open ? 180 : 0))
                 }
                 .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain).accessibilityHint("Opens the project")
+              Button { withAnimation(.snappy) { tapped = !open } } label: {
+                Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(PM.faint)
+                    .rotationEffect(.degrees(open ? 180 : 0)).frame(width: 44, height: 44).contentShape(Rectangle())
+              }
+              .buttonStyle(.plain).accessibilityLabel(open ? "Hide its processes" : "Show its processes")
+              .padding(.trailing, -14).padding(.vertical, -6)
             }
-            .buttonStyle(.plain)
             if open {
                 VStack(spacing: 10) {
-                    ForEach(p.processes) { proc in ProcessRow(proc: proc) }
+                    ForEach(p.processes) { proc in
+                        Button { shown = proc } label: { ProcessRow(proc: proc) }.buttonStyle(.plain)
+                            .accessibilityHint("Opens its details")
+                    }
                     if let url = p.public_url, let u = URL(string: url) {
                         Link(destination: u) {
                             Label(u.host() ?? url, systemImage: "arrow.up.right.square").font(.caption)
@@ -94,6 +105,8 @@ struct ProjectCard: View {
             }
         }
         .onChange(of: p.status) { tapped = nil }
+        .sheet(item: $shown) { proc in PopUp { ProcessPage(id: proc.id, name: proc.name) } }
+        .sheet(isPresented: $page) { PopUp { ProjectPage(id: p.id, name: p.name) } }
     }
 
     private var dot: Color { p.processes.allSatisfy(\.elsewhere) ? PM.faint : PM.status(p.status) }
@@ -120,7 +133,9 @@ struct ProcessRow: View {
                 Text("Needs OK").font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 3)
                     .background(PM.amber.opacity(0.2), in: Capsule()).foregroundStyle(PM.amber)
             }
+            Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(PM.faint).padding(.top, 5)
         }
+        .contentShape(Rectangle())
     }
 
     private var detail: String {
@@ -132,6 +147,7 @@ struct ProcessRow: View {
         if let d = Fmt.date(proc.status == "green" ? proc.last_started_at : proc.last_stopped_at) {
             bits.append((proc.status == "green" ? "since " : "") + d.formatted(.relative(presentation: .named)))
         }
+        if let m = proc.memory { bits.append(Fmt.bytes(m)) }
         if let c = proc.last_exit_code, c != 0, proc.status != "green" { bits.append("exit \(c)") }
         return bits.joined(separator: " · ")
     }

@@ -17,6 +17,8 @@
 #            forgets it.
 #   Glance   GET /api/app/glance -- the 5-hour window, today, this week and
 #            30 days in one small answer, for the widgets and the AI tab.
+#   Process  GET /api/app/process/<id> and .../events -- one process up close
+#            (process_detail.py).
 #   Weekly   GET /api/app/weekly -- this week by day, the last 8 weeks, top
 #            projects this week.
 #   Live     POST /api/app/activity {token, environment, kind: update|start}
@@ -433,6 +435,36 @@ def app_glance():
 @_app_only
 def app_weekly():
     return jsonify(weekly())
+
+
+@bp.route("/api/app/process/<uuid:process_id>")
+@_app_only
+def app_process(process_id):
+    from procmon import process_detail
+    from procmon.db import get_session
+    with get_session() as db:
+        d = process_detail.detail(db, str(process_id))
+    return jsonify(d) if d else (jsonify({"error": "That process isn't in procmon anymore."}), 404)
+
+
+@bp.route("/api/app/project/<uuid:project_id>")
+@_app_only
+def app_project(project_id):
+    from procmon import process_detail
+    from procmon.db import get_session
+    with get_session() as db:
+        d = process_detail.project(db, str(project_id))
+    return jsonify(d) if d else (jsonify({"error": "That project isn't in procmon anymore."}), 404)
+
+
+@bp.route("/api/app/process/<uuid:process_id>/events")
+@_app_only
+def app_process_events(process_id):
+    from procmon import process_detail
+    from procmon.db import get_session
+    with get_session() as db:
+        return jsonify(process_detail.history(db, str(process_id), only=request.args.get("only", ""),
+                                              offset=request.args.get("offset", 0, type=int)))
 
 
 @bp.route("/api/app/activity", methods=["POST", "DELETE"])

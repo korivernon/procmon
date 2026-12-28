@@ -179,6 +179,9 @@ struct ProjectStatus: Decodable, Identifiable {
         var off_here: String?
         var log_bytes_24h: String?
         var awaiting_restart_confirmation: Bool?
+        /// only on a project's own page
+        var cpu: Double?
+        var memory: Double?
         /// set up to run on another computer (procmon says why in off_here)
         var elsewhere: Bool { !(off_here ?? "").isEmpty }
         var isDown: Bool { status == "red" && !elsewhere && desired_state != "stopped" }
@@ -190,6 +193,66 @@ struct ProjectStatus: Decodable, Identifiable {
     var usage_24h: String?
     var processes: [Proc]
 }
+
+/// GET /api/app/process/<id> -- one process up close
+struct ProcessDetail: Decodable {
+    struct Part: Decodable, Identifiable { var pid: Int; var name: String; var cpu: Double; var memory: Double; var threads: Int; var id: Int { pid } }
+    struct Running: Decodable { var cpu: Double; var memory: Double; var threads: Int; var ports: [Int]; var parts: [Part] }
+    struct Slot: Decodable, Identifiable { var start: String; var log: Double; var db: Double; var id: String { start } }
+    struct Event: Decodable, Identifiable, Equatable { var id: String; var type: String; var detail: String; var at: String?; var process: String? }
+    var id: String
+    var name: String
+    var project: String
+    var public_url: String?
+    var status: String
+    var desired_state: String?
+    var off_here: String?
+    var machine: String?
+    var run_mode: String?
+    var schedule_cron: String?
+    var next_run: String?
+    var autostart: Bool
+    var live_only: Bool
+    var gave_up: Bool
+    var awaiting_restart_confirmation: Bool
+    var pid: Int?
+    var running: Running?
+    var last_exit_code: Int?
+    var last_started_at: String?
+    var last_stopped_at: String?
+    var command: String
+    var working_dir: String?
+    var env_names: [String]
+    var db_tables: [String]
+    var crashes: [String: Int]
+    var growth: [String: [Slot]]
+    var events: [Event]
+    var elsewhere: Bool { !(off_here ?? "").isEmpty }
+}
+
+/// GET /api/app/project/<id> -- a project's processes together
+struct ProjectDetail: Decodable {
+    var id: String
+    var name: String
+    var public_url: String?
+    var machine: String?
+    var cpu: Double
+    var memory: Double
+    var running: Int
+    var processes: [ProjectStatus.Proc]
+    var crashes: [String: Int]
+    var growth: [String: [ProcessDetail.Slot]]
+    var has_db: Bool
+    var ai_calls: Int
+    var ai_cost: Double
+    var events: [ProcessDetail.Event]
+}
+
+/// GET /api/app/process/<id>/events
+struct ProcessEvents: Decodable { var events: [ProcessDetail.Event]; var more: Bool }
+
+/// GET /processes/<id>/logs
+struct ProcessLog: Decodable { var log: String }
 
 /// GET /api/usage-summary -- log and database growth per process
 struct UsageRow: Decodable, Identifiable {
