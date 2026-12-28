@@ -14,10 +14,11 @@ struct AIView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    ScreenHeader(title: "AI", sub: model.glance.map { "Updated \(Fmt.time($0.updatedDate))" })
+                    ScreenHeader(title: "AI", sub: model.glance.map { "Updated \(Fmt.time($0.updatedDate))" }) { showSettings = true }
                     LimitCard(onlyTripped: true)
                     if let g = model.glance {
                         WindowCard(g: g).onTapGesture { model.tab = .claude }
+                        if let w = g.week_limit { weekLimit(w) }
                         figures(g)
                         Button { model.showWeekly = true } label: { weekCard(g) }.buttonStyle(.plain)
                     } else {
@@ -31,11 +32,6 @@ struct AIView: View {
             }
             .background(PM.bg)
             .refreshable { await model.refresh(); await load() }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }.tint(PM.muted)
-                }
-            }
             .navigationDestination(isPresented: $model.showWeekly) { WeeklyView() }
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(model) }
             .task(id: range) { await load() }
@@ -70,6 +66,18 @@ struct AIView: View {
             error = nil
         } catch {
             self.error = (error as? APIError)?.message ?? "Can't reach procmon."
+        }
+    }
+
+    private func weekLimit(_ w: Glance.WeekLimit) -> some View {
+        Card(title: "Claude Code · weekly limit") {
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(Int(w.pct.rounded()))%").font(.system(size: 28, weight: .bold, design: .rounded))
+                    .foregroundStyle(PM.text).monospacedDigit()
+                Text("used").font(.subheadline).foregroundStyle(PM.muted)
+            }
+            ProgressView(value: min(max(w.pct, 0), 100), total: 100).tint(w.pct >= 80 ? PM.amber : PM.accent)
+            Text(w.sub).font(.caption).foregroundStyle(PM.muted)
         }
     }
 

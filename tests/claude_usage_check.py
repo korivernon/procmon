@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 os.environ.pop("PROCMON_CLAUDE_WINDOW_LIMIT", None)
 os.environ["PROCMON_AHIA_STATE"] = os.path.join(tempfile.mkdtemp(), "ahia.json")   # never the real ahïa link
+from procmon import claude_plan
+claude_plan.FILE = "/nonexistent/plan.json"          # not the owner's real readings
 from procmon import claude_usage as cu
 
 MODEL = "claude-sonnet-5-5"                     # $10 per million output tokens, so 100k output = $1

@@ -37,7 +37,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from procmon import ai_usage
+from procmon import ai_usage, claude_plan
 
 ET = ZoneInfo("America/New_York")
 PROJECTS = os.path.expanduser("~/.claude/projects")
@@ -189,6 +189,25 @@ def windows():
     return out
 
 
+def used_between(start, end):
+    """API-price dollars of every reply from start up to end."""
+    with _lock:
+        return sum(r[2] or 0.0 for r in _responses.values() if start <= r[0] < end)
+
+
+def week_limit(now=None):
+    """Where the plan's weekly limit stands, from Claude's own reading (claude_plan.py). None with no reading."""
+    now = now or datetime.now(timezone.utc)
+    w = claude_plan.standing("weekly", used_between, now)
+    if not w:
+        return None
+    reset, read = w["reset"].astimezone(ET), w["read_at"].astimezone(ET)
+    resets = f"Resets {reset.strftime('%a %b %-d')}, {_clock(reset)}"
+    return {"pct": w["percent"], "reset": w["reset"].isoformat(), "read_at": w["read_at"].isoformat(),
+            "line": f"{w['percent']:.0f}% of the weekly limit",
+            "sub": f"{resets} · Claude's own figure from {read.strftime('%a')} {_clock(read)}, plus use since"}
+
+
 def limit_estimate(ws=None, override=None):
     """The 5-hour limit, in API-price dollars: the median of the most recent hits (or PROCMON_CLAUDE_WINDOW_LIMIT)."""
     override = override if override is not None else os.environ.get("PROCMON_CLAUDE_WINDOW_LIMIT")
@@ -200,6 +219,10 @@ def limit_estimate(ws=None, override=None):
             return {"limit": float(override), "basis": "set by PROCMON_CLAUDE_WINDOW_LIMIT", "readings": readings}
         except ValueError:
             pass
+    told = claude_plan.limits("five_hour", used_between)
+    if told and (not recent or told[-1]["at"] > recent[-1]["at"]):     # Claude's own percentage beats an old hit
+        return {"limit": statistics.median(r["used"] for r in told),
+                "basis": "Claude's own figure for the window", "readings": readings}
     if not recent:
         return {"limit": None, "basis": "no limit hit on record yet", "readings": readings}
     return {"limit": statistics.median(r["used"] for r in recent),
@@ -354,7 +377,7 @@ def summary(now=None):
     p = pace(now, ws, limit)
     tip = tip_for(p, ws, limit, now)
     out = {"open": p["open"], "hit": bool(p.get("hit")), "limit": limit, "pct": None, "reset_in": None,
-           "tip": tip.get("text") if tip else None}
+           "tip": tip.get("text") if tip else None, "week": week_limit(now)}
     if not p["open"]:
         out.update(pct=0.0 if limit else None, line="No window open",
                    sub=(f"Your next message starts one. A full window is worth about ${limit:,.0f}." if limit

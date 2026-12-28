@@ -147,6 +147,14 @@ def glance(fresh: bool = False) -> dict:
     tot = ov.get("totals") or {}
     week = wk.get("totals") or {}
 
+    today = {k: float((ov.get("today") or {}).get(k) or 0) for k in ("cc", "apps", "total")}
+    now = datetime.now(timezone.utc)       # the daily totals can be 15 minutes old (just after midnight: $0)
+    live = claude_usage.used_between(now.astimezone(claude_usage.ET).replace(hour=0, minute=0, second=0, microsecond=0), now)
+    if live > today["cc"]:
+        today["total"] += live - today["cc"]
+        today["cc"] = live
+    wl = s.get("week")
+
     def ts(iso):
         try:
             return datetime.fromisoformat(iso).timestamp() if iso else None
@@ -164,7 +172,8 @@ def glance(fresh: bool = False) -> dict:
             "rate_now": round(float(p.get("rate_now") or 0), 2),
             "line": s.get("line") or "", "sub": s.get("sub") or "",
         },
-        "today": {k: round(float((ov.get("today") or {}).get(k) or 0), 2) for k in ("cc", "apps", "total")},
+        "week_limit": {"pct": wl["pct"], "reset": ts(wl["reset"]), "read_at": ts(wl["read_at"]), "sub": wl["sub"]} if wl else None,
+        "today": {k: round(v, 2) for k, v in today.items()},
         "week": {"total": round(float(week.get("total") or 0), 2), "prev": round(float(week.get("prev_total") or 0), 2),
                  "change": week.get("change")},
         "last30": {"total": round(float(tot.get("total") or 0), 2), "cc": round(float(tot.get("cc") or 0), 2),

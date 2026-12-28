@@ -180,6 +180,7 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
 struct ScreenHeader: View {
     var title: String
     var sub: String?
+    var settings: (() -> Void)?
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             PulseMark(size: 22)
@@ -188,6 +189,12 @@ struct ScreenHeader: View {
                 if let sub { Text(sub).font(.subheadline).foregroundStyle(PM.muted) }
             }
             Spacer()
+            if let settings {
+                Button(action: settings) {
+                    Image(systemName: "gearshape").font(.title3).foregroundStyle(PM.muted)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("Settings")
+            }
         }
         .padding(.top, 6)
     }

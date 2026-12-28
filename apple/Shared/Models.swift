@@ -18,6 +18,8 @@ struct Glance: Codable, Equatable {
         var line: String
         var sub: String
     }
+    /// The plan's weekly limit, from Claude's own reading plus the use since. Nil until there is a reading.
+    struct WeekLimit: Codable, Equatable { var pct: Double; var reset: Double?; var read_at: Double?; var sub: String }
     struct Today: Codable, Equatable { var cc: Double; var apps: Double; var total: Double }
     struct Week: Codable, Equatable { var total: Double; var prev: Double; var change: Double? }
     struct Last30: Codable, Equatable {
@@ -31,6 +33,7 @@ struct Glance: Codable, Equatable {
     }
     var updated: Double
     var window: Window
+    var week_limit: WeekLimit?
     var today: Today
     var week: Week
     var last30: Last30
@@ -44,6 +47,8 @@ struct Glance: Codable, Equatable {
         window: .init(open: true, hit: false, pct: 42, used: 44.3, limit: 105.6, start: Date().timeIntervalSince1970 - 7200,
                       reset: Date().timeIntervalSince1970 + 10800, reset_in: "3h 0m", projected_pct: 88, rate_now: 18,
                       line: "42% of the limit · $44 of ~$106", sub: "Resets 4:50pm (in 3h 0m)"),
+        week_limit: .init(pct: 27, reset: Date().timeIntervalSince1970 + 400_000, read_at: Date().timeIntervalSince1970,
+                          sub: "Resets Fri Jan 1, 3pm"),
         today: .init(cc: 61.2, apps: 1.4, total: 62.6),
         week: .init(total: 719, prev: 1519, change: -0.53),
         last30: .init(total: 3912, cc: 3850, apps: 62, per_day: 130, change: 0.12, cc_responses: 41000, apps_calls: 3100),

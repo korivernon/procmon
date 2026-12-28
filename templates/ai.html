@@ -113,6 +113,11 @@
     <div class="big" id="limit-line">--</div>
     <div class="muted small" id="limit-sub2"></div>
     <div class="tipline" id="limit-tip" hidden></div>
+    <div id="limit-week" style="margin-top:12px" hidden>
+      <div class="small"><b id="week-line"></b></div>
+      <div style="height:6px;border-radius:3px;background:var(--border);margin:6px 0;overflow:hidden"><div id="week-bar" style="height:100%;border-radius:3px"></div></div>
+      <div class="muted small" id="week-sub"></div>
+    </div>
   </div>
   <span class="btn sm go">Details →</span>
 </a>
@@ -311,6 +316,15 @@ window.addEventListener("claude-pace", ev => {
   document.getElementById("donut-pct").textContent = p.pct == null ? "--" : `${Math.round(p.pct)}%`;
   document.getElementById("limit-line").textContent = p.line || "";
   document.getElementById("limit-sub2").textContent = p.sub || "";
+  const wk = p.week;
+  document.getElementById("limit-week").hidden = !wk;
+  if (wk) {
+    document.getElementById("week-line").textContent = wk.line;
+    document.getElementById("week-sub").textContent = wk.sub;
+    const bar = document.getElementById("week-bar");
+    bar.style.width = `${Math.min(wk.pct, 100)}%`;
+    bar.style.background = wk.pct >= 100 ? "var(--red)" : wk.pct >= 80 ? "var(--amber)" : "var(--accent)";
+  }
   const tip = document.getElementById("limit-tip");
   tip.hidden = !p.tip;
   if (p.tip) tip.textContent = "✨ " + p.tip.split("\n")[0].replace(/^[-•*\d.\s]+/, "");
