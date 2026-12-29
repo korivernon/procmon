@@ -9,6 +9,7 @@ struct ProjectsView: View {
     @State private var error: String?
     @State private var machinesError: String?
     @State private var filter = "All"
+    @AppStorage(FoldedComputers.key) private var folded = ""
     @State private var machine = "All"          // "All", Self.hub, or a linked computer's name
     /// the computer the app talks to; the others report to it
     static let hub = "MacBook Pro"
@@ -88,7 +89,11 @@ struct ProjectsView: View {
 
     private func chip(_ name: String, dot: Color?) -> some View {
         let on = machine == name
-        return Button { withAnimation(.snappy) { machine = name } } label: {
+        return Button {
+            withAnimation(.snappy) {
+                if on, name != "All" { FoldedComputers.toggle(name, in: &folded) } else { machine = name }
+            }
+        } label: {
             HStack(spacing: 6) {
                 if let dot { Circle().fill(dot).frame(width: 7, height: 7) }
                 Text(name).font(.subheadline.weight(.medium))

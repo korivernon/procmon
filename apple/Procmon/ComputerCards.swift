@@ -55,34 +55,68 @@ struct ComputersCard: View {
     }
 }
 
-/// One computer up close, over its projects.
+/// The computers whose card is folded to one line, remembered on this device. (Asked 12/29: "i wanna be able to minimize
+/// this? by clicking on it again".) The card itself and its name in the picker both do it.
+enum FoldedComputers {
+    static let key = "foldedComputers"
+    static func has(_ name: String, in list: String) -> Bool { list.split(separator: "\n").contains { $0 == name } }
+    static func toggle(_ name: String, in list: inout String) {
+        var all = list.split(separator: "\n").map(String.init)
+        if let i = all.firstIndex(of: name) { all.remove(at: i) } else { all.append(name) }
+        list = all.joined(separator: "\n")
+    }
+}
+
+/// One computer up close, over its projects. Tap to fold it to one line, tap again to open it.
 struct ComputerCard: View {
     var c: Computer
+    @AppStorage(FoldedComputers.key) private var folded = ""
+    private var isFolded: Bool { FoldedComputers.has(c.name, in: folded) }
+
     var body: some View {
+        Button { withAnimation(.snappy) { FoldedComputers.toggle(c.name, in: &folded) } } label: {
+            card.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(isFolded ? "Folded" : "Open").accessibilityHint(isFolded ? "Shows its figures" : "Folds this card")
+    }
+
+    private var card: some View {
         Card {
             HStack(spacing: 10) {
                 Circle().fill(c.color).frame(width: 12, height: 12).shadow(color: c.color.opacity(0.6), radius: 5)
                 Text(c.name).font(.system(.title2, design: .rounded).weight(.bold)).foregroundStyle(PM.text)
                 Spacer()
-                Text(c.online ? "Online" : "Offline").font(.subheadline).foregroundStyle(PM.muted)
-            }
-            ForEach(Array(c.issues.enumerated()), id: \.offset) { _, i in
-                Label(i.text, systemImage: "exclamationmark.triangle.fill").font(.subheadline)
-                    .foregroundStyle(i.level == "red" ? PM.red : PM.amber)
-            }
-            if !c.online, let e = c.error { Text(e.prefix(1).uppercased() + e.dropFirst()).font(.subheadline).foregroundStyle(PM.muted) }
-            if let s = c.system {
-                if c.online, let v = s.cpu { bar("CPU", v / 100, "\(Int(v.rounded()))%") }
-                if c.online, let v = c.memory, let u = s.mem_used, let t = s.mem_total {
-                    bar("Memory", v, "\(gigs(u)) of \(gigs(t))", tint: c.has("memory") ? PM.amber : PM.accent)
+                if isFolded, c.online, !c.issues.isEmpty {              // a problem still shows when it's folded
+                    Label("\(c.issues.count)", systemImage: "exclamationmark.triangle.fill").font(.subheadline.weight(.semibold))
+                        .foregroundStyle(c.color).accessibilityLabel("\(c.issues.count) to look at")
+                } else {
+                    Text(c.online ? "Online" : "Offline").font(.subheadline).foregroundStyle(PM.muted)
                 }
-                if let v = c.diskUsed, let f = s.disk_free, let t = s.disk_total {
-                    bar("Disk", v, "\(gigs(f)) free of \(gigs(t))", tint: c.has("disk") ? PM.amber : PM.accent)
-                }
-                Text(foot(s)).font(.caption).foregroundStyle(PM.muted)
-            } else if c.online {
-                Text("No system figures until procmon there is updated.").font(.caption).foregroundStyle(PM.muted)
+                Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(PM.faint)
+                    .rotationEffect(.degrees(isFolded ? 0 : 180))
             }
+            if !isFolded { details }
+        }
+    }
+
+    @ViewBuilder private var details: some View {
+        ForEach(Array(c.issues.enumerated()), id: \.offset) { _, i in
+            Label(i.text, systemImage: "exclamationmark.triangle.fill").font(.subheadline)
+                .foregroundStyle(i.level == "red" ? PM.red : PM.amber)
+        }
+        if !c.online, let e = c.error { Text(e.prefix(1).uppercased() + e.dropFirst()).font(.subheadline).foregroundStyle(PM.muted) }
+        if let s = c.system {
+            if c.online, let v = s.cpu { bar("CPU", v / 100, "\(Int(v.rounded()))%") }
+            if c.online, let v = c.memory, let u = s.mem_used, let t = s.mem_total {
+                bar("Memory", v, "\(gigs(u)) of \(gigs(t))", tint: c.has("memory") ? PM.amber : PM.accent)
+            }
+            if let v = c.diskUsed, let f = s.disk_free, let t = s.disk_total {
+                bar("Disk", v, "\(gigs(f)) free of \(gigs(t))", tint: c.has("disk") ? PM.amber : PM.accent)
+            }
+            Text(foot(s)).font(.caption).foregroundStyle(PM.muted)
+        } else if c.online {
+            Text("No system figures until procmon there is updated.").font(.caption).foregroundStyle(PM.muted)
         }
     }
 
@@ -135,11 +169,25 @@ struct ComputerCard: View {
         VStack(spacing: 12) {
             ComputersCard(list: list) { _ in }
             ComputerCard(c: mac)
+            ComputerCard(c: list[1])
             ProjectList(on: "birkbluff", all: [p], projects: [p], machine: "birkbluff")
             ProjectList(on: "MacBook Air", all: [], projects: [], machine: "MacBook Air", offline: "hasn't checked in for 3 h")
         }.padding(16)
     }
     .background(PM.bg).preferredColorScheme(.dark)
+}
+
+#Preview("Folded") {
+    let store = UserDefaults(suiteName: "folded-preview")!
+    store.set("MacBook Pro\nbirkbluff", forKey: FoldedComputers.key)
+    let bad = [Computer.Issue(level: "amber", text: "Low on disk space: 9.9 GB free"), .init(level: "amber", text: "Busy: more work waiting than its processor can do")]
+    return VStack(spacing: 12) {
+        ComputerCard(c: Computer(name: "MacBook Pro", hub: true, online: true, status: "amber", issues: bad, processes: 45, running: 44))
+        ComputerCard(c: Computer(name: "birkbluff", hub: false, online: true, status: "green", issues: [], processes: 5, running: 5))
+        ComputerCard(c: Computer(name: "VSERVER", hub: false, online: true, status: "amber", issues: bad, processes: 3, running: 3))
+        Spacer()
+    }
+    .padding(16).background(PM.bg).preferredColorScheme(.dark).defaultAppStorage(store)
 }
 
 #Preview("Projects") {
