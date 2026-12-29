@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 
 POLL_SECONDS = 15
-SHIM_VERSION = 3            # 2: model switching (routes) and latency; 3: key hint. procmon flags older ones
+SHIM_VERSION = 4            # 2: model switching (routes) and latency; 3: key hint; 4: mirror. procmon flags older ones
 _AI_HOSTS = {"api.anthropic.com": "anthropic", "api.openai.com": "openai", "api.x.ai": "xai",
              "generativelanguage.googleapis.com": "google"}
 
@@ -40,7 +40,7 @@ _events = collections.deque(maxlen=5000)
 _declared = set()
 _lock = threading.Lock()
 _wake = threading.Event()
-_policy = {"enabled": True, "disabled": set(), "known": False, "routes": {}}
+_policy = {"enabled": True, "disabled": set(), "known": False, "routes": {}, "mirror": False}
 _thread_pid = None
 _fetched = False
 # Set by outside.py in a Python script procmon didn't start (12/26: a hand-run grading loop spent ~$30 unseen):
@@ -111,6 +111,7 @@ def _sync(timeout=5.0):
         changed = (answer["enabled"], set(answer["disabled"]), routes) != \
             (_policy["enabled"], _policy["disabled"], _policy["routes"])
         _policy.update(enabled=answer["enabled"], disabled=set(answer["disabled"]), known=True, routes=routes)
+        _policy["mirror"] = bool(answer.get("mirror"))
         if changed:
             _save_policy()
     return True
@@ -281,9 +282,10 @@ def _decoder(encoding):
 class _StreamScan:
     """Reads the token counts out of a streamed response as the app consumes it."""
 
-    def __init__(self, on_done, encoding=""):
+    def __init__(self, on_done, encoding="", collect=False):
         self.on_done, self.carry, self.fields, self.model, self.done = on_done, b"", {}, None, False
         self.decoder = _decoder(encoding)
+        self.collect, self.blocks = collect, {}       # collect: the answer too, for ahïa's copy (ai_mirror.py)
 
     def feed(self, chunk):
         # The tee sees the bytes as they came off the wire, so a gzip/deflate/br stream is unpacked here first (the
@@ -296,8 +298,25 @@ class _StreamScan:
             for line in lines:
                 if line.startswith(b"data:") and b'"usage"' in line:
                     self._read(json.loads(line[5:]))
+                elif self.collect and line.startswith(b"data:") and b'"content_block_' in line:
+                    self._block(json.loads(line[5:]))
         except Exception:
             self.carry = b""
+
+    def _block(self, data):
+        i = data.get("index", 0)
+        if data.get("type") == "content_block_start":
+            b = data.get("content_block") or {}
+            self.blocks[i] = {"type": b.get("type"), "text": b.get("text") or "", "json": ""}
+        elif data.get("type") == "content_block_delta" and i in self.blocks:
+            d = data.get("delta") or {}
+            self.blocks[i]["text"] += d.get("text") or ""
+            self.blocks[i]["json"] += d.get("partial_json") or ""
+
+    def answer(self):
+        return _answer_of([{"type": b["type"], "text": b["text"],
+                            "input": json.loads(b["json"] or "{}") if b["type"] == "tool_use" else None}
+                           for _, b in sorted(self.blocks.items())])
 
     def _read(self, data):
         message = data.get("message") if isinstance(data.get("message"), dict) else data
@@ -316,7 +335,7 @@ class _BodyScan:
     read once the app has pulled the whole body through."""
 
     def __init__(self, on_done, encoding=""):
-        self.on_done, self.parts, self.size, self.done = on_done, [], 0, False
+        self.on_done, self.parts, self.size, self.done, self.data = on_done, [], 0, False, None
         self.decoder = _decoder(encoding)
 
     def feed(self, chunk):
@@ -335,8 +354,8 @@ class _BodyScan:
         self.done = True
         fields, model = {}, None
         try:
-            data = json.loads(b"".join(self.parts))
-            fields, model = _usage_fields(data.get("usage")), data.get("model")
+            self.data = json.loads(b"".join(self.parts))
+            fields, model = _usage_fields(self.data.get("usage")), self.data.get("model")
         except Exception:
             pass
         self.on_done(fields, model)
@@ -414,6 +433,35 @@ def _key_hint(request):
         return None
 
 
+def _answer_of(blocks):
+    """Claude's answer from its content blocks: a tool's input (structured output) or the text."""
+    for b in blocks or []:
+        if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("input"), dict):
+            return b["input"]
+    text = "".join(b.get("text") or "" for b in blocks or [] if isinstance(b, dict) and b.get("type") == "text")
+    return text or None
+
+
+def _mirror_request(request, provider, routed_from):
+    """The request as JSON when this call should be copied to ahïa (procmon says so, a plain Claude Messages call that
+    went through), else None."""
+    if not _policy.get("mirror") or provider != "anthropic" or routed_from or _outside:
+        return None
+    if not request.url.path.endswith("/v1/messages") or len(request.content or b"") > 300_000:
+        return None
+    try:
+        body = json.loads(request.content)
+    except Exception:
+        return None
+    return body if isinstance(body, dict) and isinstance(body.get("messages"), list) else None
+
+
+def _with_mirror(fields, req, answer, model):
+    if req is not None and answer:
+        fields = dict(fields, mirror={"request": req, "answer": answer, "model": model or req.get("model")})
+    return fields
+
+
 def _after(response, request, provider, name, scan_factory, started=None, routed_from=None):
     base = {"provider": provider, "model": _request_model(request), "key_hint": _key_hint(request)}
     if routed_from:
@@ -422,30 +470,53 @@ def _after(response, request, provider, name, scan_factory, started=None, routed
         base["latency_ms"] = int((time.time() - started) * 1000)
     status = "ok" if response.status_code < 400 else "error"
     content_type = response.headers.get("content-type", "")
+    req = None
+    if status == "ok":
+        try:
+            req = _mirror_request(request, provider, routed_from)
+        except Exception:
+            req = None
     if "text/event-stream" in content_type and status == "ok":
+        scan = None
+
         def done(fields, model):
             if started is not None:
                 base["latency_ms"] = int((time.time() - started) * 1000)
-            _record(name, status, **dict(base, model=model or base["model"], **fields))
-        scan_factory(_StreamScan(done, response.headers.get("content-encoding", "")))
+            answer = None
+            if req is not None:
+                try:
+                    answer = scan.answer()
+                except Exception:
+                    answer = None
+            _record(name, status, **_with_mirror(dict(base, model=model or base["model"], **fields), req, answer,
+                                                 model))
+        scan = _StreamScan(done, response.headers.get("content-encoding", ""), collect=req is not None)
+        scan_factory(scan)
         return
     try:
         response.content
     except Exception:                       # not read yet: read the usage as the app reads the body
+        body_scan = None
+
         def done_body(fields, model):
             if started is not None:
                 base["latency_ms"] = int((time.time() - started) * 1000)
-            _record(name, status, **dict(base, model=model or base["model"], **fields))
-        scan_factory(_BodyScan(done_body, response.headers.get("content-encoding", "")))
+            data = body_scan.data if isinstance(body_scan.data, dict) else {}
+            _record(name, status, **_with_mirror(dict(base, model=model or base["model"], **fields), req,
+                                                 _answer_of(data.get("content")), model))
+        body_scan = _BodyScan(done_body, response.headers.get("content-encoding", ""))
+        scan_factory(body_scan)
         return
     fields = {}
+    answer = None
     try:
         data = json.loads(response.content)
         fields = _usage_fields(data.get("usage"))
         base["model"] = data.get("model") or base["model"]
+        answer = _answer_of(data.get("content")) if req is not None else None
     except Exception:
         pass
-    _record(name, status, **dict(base, **fields))
+    _record(name, status, **_with_mirror(dict(base, **fields), req, answer, base["model"]))
 
 
 def _patch(httpx):

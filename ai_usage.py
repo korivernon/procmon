@@ -134,9 +134,12 @@ def sync(body: dict) -> dict:
             db.add(AiLever(project_id=project_id, category=name, enabled=True))
             levers[name] = True
 
+        mirrors = []
         for event in events:
             if not isinstance(event, dict) or not event.get("category") or event.get("status") not in _STATUSES:
                 continue
+            if isinstance(event.get("mirror"), dict):             # the same call for ahïa (ai_mirror.py)
+                mirrors.append((_clean(event["category"]), event.pop("mirror")))
             tokens_in, tokens_out = _int(event.get("input_tokens")), _int(event.get("output_tokens"))
             cache_write, cache_read = _int(event.get("cache_write_tokens")), _int(event.get("cache_read_tokens"))
             searches = _int(event.get("web_searches"))
@@ -173,6 +176,13 @@ def sync(body: dict) -> dict:
     if body.get("outside"):
         answer["routes"] = {}               # a script gets the model it asked for
         return answer
+    try:
+        from procmon import ai_mirror
+        for name, mirror in mirrors:
+            ai_mirror.take(project_name, name, mirror)
+        answer["mirror"] = ai_mirror.wanted(project_name)
+    except Exception:
+        logger.exception("ai_usage: mirror for %s", project_name)
     try:
         from procmon import ai_routes
         answer["routes"] = ai_routes.routes_for(project_id, project_name)
