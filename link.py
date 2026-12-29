@@ -66,11 +66,25 @@ def _sha(raw: str) -> str:
 _version = (None, 0.0)
 
 
+def _bundle_version() -> str:
+    try:
+        return open(os.path.join(HERE, "VERSION")).read().strip()
+    except OSError:
+        return ""
+
+
+# Read once, at the start: on 12/29 VSERVER's files were swapped but its procmon kept running from the day before, and it still
+# said it was the new version.
+_RUNNING = _bundle_version()
+
+
 def version() -> str:
     """The code this procmon runs: VERSION from an installed bundle, else the checkout's git commit (asked again each
     minute, so a hub that gets new commits offers them without a restart)."""
     global _version
     path = os.path.join(HERE, "VERSION")
+    if _RUNNING:
+        return _RUNNING
     if os.path.exists(path):
         return open(path).read().strip()
     if _version[0] is None or time.time() - _version[1] > 60:
