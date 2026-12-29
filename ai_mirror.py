@@ -163,9 +163,19 @@ def _post(body: dict, key: str) -> str:
     from procmon import ahia_models_client
     req = urllib.request.Request(ahia_models_client.ai_url() + "/v1/tasks", data=json.dumps(body).encode(),
                                  method="POST", headers={"Content-Type": "application/json",
+                                                         "User-Agent": ahia_models_client.UA,   # Cloudflare 1010s urllib's
                                                          "Authorization": "Bearer " + key})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read().decode()).get("id") or ""
+
+
+def _from_ahia(e) -> bool:
+    """Whether a refusal came from ahïa itself (a JSON error), not from something in front of it like Cloudflare (a
+    plain-text "error code: 1010"): only ahïa's own refusals drop the call; the rest wait for the next round."""
+    try:
+        return isinstance(json.loads(e.read() or b"{}"), dict)
+    except (ValueError, OSError, AttributeError):
+        return False
 
 
 def send_waiting(post=_post) -> int:
@@ -195,7 +205,7 @@ def send_waiting(post=_post) -> int:
             try:
                 post(item["body"], key)
             except urllib.error.HTTPError as e:
-                if 400 <= e.code < 500 and e.code != 429:
+                if 400 <= e.code < 500 and e.code != 429 and _from_ahia(e):
                     logger.warning("ai_mirror: ahïa refused a call (%s): dropped", e.code)
                     f.unlink(missing_ok=True)
                     continue

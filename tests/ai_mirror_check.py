@@ -4,6 +4,7 @@ a stub procmon, then the queue with a fake ahïa. Nothing is sent or billed.
         PROCMON_AI_URL=http://127.0.0.1:18698 <venv>/bin/python tests/ai_mirror_check.py
 Needs httpx and anthropic in that venv."""
 import http.server
+import io
 import json
 import os
 import pathlib
@@ -143,8 +144,15 @@ ai_mirror.take("pomtrader", "day_review", received[0]["mirror"])
 assert ai_mirror.send_waiting(away) == 0 and len(list(ai_mirror.QUEUE.glob("1*.json"))) == 1    # kept for later
 
 
+def cloudflare(body, key):
+    raise urllib.error.HTTPError("u", 403, "Forbidden", {}, io.BytesIO(b"error code: 1010\n"))
+
+
+assert ai_mirror.send_waiting(cloudflare) == 0 and len(list(ai_mirror.QUEUE.glob("1*.json"))) == 1  # not ahïa's: kept
+
+
 def refuse(body, key):
-    raise urllib.error.HTTPError("u", 400, "bad", {}, None)
+    raise urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(b'{"error": "too long"}'))
 
 
 assert ai_mirror.send_waiting(refuse) == 0 and not list(ai_mirror.QUEUE.glob("1*.json"))         # dropped
@@ -153,6 +161,6 @@ ai_mirror.take("pomtrader", "day_review", received[0]["mirror"])
 assert ai_mirror.send_waiting(lambda b, k: sent.append(b)) == 0 and len(sent) == 1                # cap reached
 ai_mirror.CONFIG.write_text(json.dumps({"on": False}))
 assert not ai_mirror.wanted("pomtrader")
-print("ok  ahïa away: kept; ahïa refuses: dropped; day cap; turned off")
+print("ok  ahïa away or Cloudflare: kept; ahïa refuses: dropped; day cap; turned off")
 print("ALL PASSED")
 pathlib.Path(shim._cache_path()).unlink(missing_ok=True)
