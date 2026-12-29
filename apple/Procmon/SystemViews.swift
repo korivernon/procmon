@@ -32,18 +32,13 @@ struct ProjectsView: View {
                         let mine = machine == "All" || machine == Self.hub ? shown(here(projects)) : []
                         let others = machines.filter { machine == "All" || machine == $0.name }
                         if !mine.isEmpty {
-                            if !machines.isEmpty { MachineHeader(name: Self.hub, projects: here(projects)) }
-                            ForEach(mine) { p in ProjectCard(p: p) }
+                            ProjectList(on: Self.hub, all: here(projects), projects: mine)
                         }
                         ForEach(others) { m in
                             let list = shown(m.current)
                             if !list.isEmpty || filter == "All" || machine == m.name {
-                                MachineHeader(name: m.name, projects: m.current, offline: m.ok ? nil : m.error ?? "isn't answering")
-                                ForEach(list) { p in ProjectCard(p: p, machine: m.name) }
-                                if m.ok && m.current.isEmpty {
-                                    Text("procmon is running there, with no projects set up.").font(.subheadline).foregroundStyle(PM.muted)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
+                                ProjectList(on: m.name, all: m.current, projects: list, machine: m.name,
+                                            offline: m.ok ? nil : m.error ?? "isn't answering")
                             }
                         }
                         if mine.isEmpty && others.allSatisfy({ shown($0.current).isEmpty }) && filter != "All" {
@@ -142,78 +137,104 @@ struct ProjectsView: View {
     }
 }
 
-/// A computer's name over its projects.
-struct MachineHeader: View {
-    var name: String
+/// One computer's projects in one card, a row each, titled like the Cloudflare tab's tunnels; what needs a look comes
+/// first. (Asked 12/29: "can you fix the UI here", when each project had a card of its own, then "separated similar to
+/// this" with a picture of that tab.)
+struct ProjectList: View {
+    /// the computer's name
+    var on: String
+    /// everything there, for the count
+    var all: [ProjectStatus]
+    /// what the filter leaves
     var projects: [ProjectStatus]
+    /// the linked computer they're on; nil for the one the app talks to
+    var machine: String?
     var offline: String?
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(name).font(.system(.title3, design: .rounded).weight(.bold)).foregroundStyle(PM.text)
-            Spacer()
-            Text(offline.map { "Offline · " + $0 } ?? running).font(.caption).foregroundStyle(PM.muted).multilineTextAlignment(.trailing)
+        let list = projects.filter(\.needsLook) + projects.filter { !$0.needsLook }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(on.uppercased()).font(.caption.weight(.semibold)).tracking(0.8).foregroundStyle(PM.muted)
+                Spacer()
+                Text(offline.map { "Offline · " + $0 } ?? running).font(.caption).foregroundStyle(PM.faint).multilineTextAlignment(.trailing)
+            }
+            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 6)
+            .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+            ForEach(list) { p in
+                ProjectRow(p: p, machine: machine)
+                if p.id != list.last?.id { Divider().overlay(PM.card2).padding(.leading, 37) }
+            }
+            if list.isEmpty {
+                Text(offline != nil ? "Its projects show when it's back." : "procmon is running there, with no projects set up.")
+                    .font(.subheadline).foregroundStyle(PM.muted).padding(.horizontal, 16).padding(.vertical, 6)
+            }
         }
-        .padding(.top, 10).padding(.horizontal, 4)
-        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+        .padding(.bottom, 6)
+        .background(PM.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.05)))
     }
     private var running: String {
-        let here = projects.flatMap(\.processes).filter { !$0.elsewhere }
+        let here = all.flatMap(\.processes).filter { !$0.elsewhere }
         return here.isEmpty ? "" : "\(here.filter { $0.status == "green" }.count) of \(here.count) running"
     }
 }
 
-struct ProjectCard: View {
+extension ProjectStatus {
+    var needsLook: Bool {
+        !processes.allSatisfy(\.elsewhere) && (PM.status(status) == PM.amber || processes.contains(where: \.isDown))
+    }
+}
+
+struct ProjectRow: View {
     var p: ProjectStatus
-    /// the linked computer it's on; nil for the one the app talks to
     var machine: String?
-    /// What was tapped; until then a yellow project, or one with something down, is open by itself (asked 12/26).
+    /// What was tapped; until then a project that needs a look is open by itself (asked 12/26).
     @State private var tapped: Bool?
     @State private var shown: ProjectStatus.Proc?
     @State private var page = false
-    private var needsLook: Bool {
-        !p.processes.allSatisfy(\.elsewhere) && (PM.status(p.status) == PM.amber || p.processes.contains(where: \.isDown))
-    }
-    private var open: Bool { tapped ?? needsLook }
+    private var open: Bool { tapped ?? p.needsLook }
 
     var body: some View {
-        Card {
-            HStack(spacing: 4) {
-              Button { page = true } label: {
-                HStack(spacing: 10) {
-                    Circle().fill(dot).frame(width: 10, height: 10).shadow(color: dot.opacity(0.6), radius: 4)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(p.name).font(.headline).foregroundStyle(PM.text)
-                        Text(line).font(.caption).foregroundStyle(PM.muted)
+        VStack(spacing: 0) {
+            // the whole row slides it open; what's inside opens the pages (asked 12/29)
+            Button { withAnimation(.snappy) { tapped = !open } } label: {
+                HStack(spacing: 12) {
+                    Circle().fill(dot).frame(width: 9, height: 9)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(p.name).font(.body.weight(.medium)).foregroundStyle(PM.text)
+                        Text(line).font(.caption).foregroundStyle(p.needsLook ? dot : PM.muted)
                     }
-                    Spacer()
-                    if let u = p.usage_24h, !u.isEmpty { Text(u).font(.caption).foregroundStyle(PM.faint) }
+                    .multilineTextAlignment(.leading)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(PM.faint)
+                        .rotationEffect(.degrees(open ? 180 : 0))
                 }
-                .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain).accessibilityHint("Opens the project")
-              Button { withAnimation(.snappy) { tapped = !open } } label: {
-                Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(PM.faint)
-                    .rotationEffect(.degrees(open ? 180 : 0)).frame(width: 44, height: 44).contentShape(Rectangle())
-              }
-              .buttonStyle(.plain).accessibilityLabel(open ? "Hide its processes" : "Show its processes")
-              .padding(.trailing, -14).padding(.vertical, -6)
+                .padding(.horizontal, 16).padding(.vertical, 9).frame(minHeight: 52).contentShape(Rectangle())
             }
+            .buttonStyle(.plain).accessibilityHint(open ? "Hides its processes" : "Shows its processes")
             if open {
-                VStack(spacing: 10) {
+                VStack(spacing: 0) {
                     ForEach(p.processes) { proc in
-                        Button { shown = proc } label: { ProcessRow(proc: proc) }.buttonStyle(.plain)
-                            .accessibilityHint("Opens its details")
+                        Button { shown = proc } label: { ProcessRow(proc: proc).padding(.vertical, 8) }
+                            .buttonStyle(.plain).accessibilityHint("Opens this process")
                     }
-                    if let url = p.public_url, let u = URL(string: url) {
-                        Link(destination: u) {
-                            Label(u.host() ?? url, systemImage: "arrow.up.right.square").font(.caption)
+                    Button { page = true } label: {
+                        HStack {
+                            Text("Open \(p.name)").font(.subheadline.weight(.medium)).foregroundStyle(PM.accent)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(PM.faint)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(minHeight: 44).contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain).accessibilityHint("Opens the project")
                 }
-                .padding(.top, 2)
+                .padding(.horizontal, 14).padding(.vertical, 2)
+                .background(PM.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.leading, 37).padding(.trailing, 14).padding(.bottom, 12)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .clipped()
         .onChange(of: p.status) { tapped = nil }
         .sheet(item: $shown) { proc in
             PopUp {
@@ -229,17 +250,27 @@ struct ProjectCard: View {
         }
     }
 
-    private var dot: Color { p.processes.allSatisfy(\.elsewhere) ? PM.faint : PM.status(p.status) }
+    private var dot: Color {
+        p.processes.allSatisfy(\.elsewhere) ? PM.faint : p.processes.contains(where: \.isDown) ? PM.red : PM.status(p.status)
+    }
 
+    /// Always names the computer (asked 12/29: "they should state the computer that it is running on").
     private var line: String {
         let on = machine ?? ProjectsView.hub
-        let here = p.processes.filter { !$0.elsewhere }
-        let up = here.filter { $0.status == "green" }.count
-        let away = p.processes.count - here.count
         if p.processes.isEmpty { return "No processes yet" }
+        let here = p.processes.filter { !$0.elsewhere }
         let other = p.processes.first { $0.elsewhere && !($0.runs_on ?? "").isEmpty }?.runs_on
         if here.isEmpty { return other.map { "Runs on \($0)" } ?? "Not on \(on)" }
-        return "\(on) · \(up) of \(here.count) running" + (away > 0 ? " · \(away) on \(other ?? "another computer")" : "")
+        let away = p.processes.count - here.count
+        let rest = away > 0 ? " · \(away) on \(other ?? "another computer")" : ""
+        let down = here.filter(\.isDown).map(\.name)
+        if !down.isEmpty { return (p.processes.count == 1 ? "Down" : down.joined(separator: ", ") + " down") + " on \(on)" + rest }
+        if here.count == 1, let one = here.first {
+            let what = one.run_mode == "scheduled" ? (one.status == "amber" ? "Last run failed" : "Scheduled")
+                : one.desired_state == "stopped" ? "Stopped" : one.status == "green" ? "Running" : "Starting"
+            return what + " on \(on)" + rest
+        }
+        return "\(here.filter { $0.status == "green" }.count) of \(here.count) running on \(on)" + rest
     }
 }
 

@@ -135,11 +135,22 @@ struct ComputerCard: View {
         VStack(spacing: 12) {
             ComputersCard(list: list) { _ in }
             ComputerCard(c: mac)
-            MachineHeader(name: "birkbluff", projects: [p])
-            ProjectCard(p: p, machine: "birkbluff")
-            MachineHeader(name: "MacBook Air", projects: [], offline: "hasn't checked in for 3 h")
+            ProjectList(on: "birkbluff", all: [p], projects: [p], machine: "birkbluff")
+            ProjectList(on: "MacBook Air", all: [], projects: [], machine: "MacBook Air", offline: "hasn't checked in for 3 h")
         }.padding(16)
     }
     .background(PM.bg).preferredColorScheme(.dark)
+}
+
+#Preview("Projects") {
+    func p(_ name: String, _ status: String, _ procs: [ProjectStatus.Proc]) -> ProjectStatus {
+        .init(id: name, name: name, public_url: nil, status: status, usage_24h: nil, processes: procs)
+    }
+    func r(_ name: String, _ status: String = "green") -> ProjectStatus.Proc { .init(id: name, name: name, status: status, desired_state: "running") }
+    let list = [p("kindred", "green", [r("web")]), p("equitize", "green", [r("web2")]), p("ahia-id", "green", [r("web3")]),
+                p("amtrakker", "green", [.init(id: "a", name: "amtrakker", status: "green", desired_state: "stopped", off_here: "runs on VSERVER", runs_on: "VSERVER")]),
+                p("chatvel", "green", [r("web4"), r("worker4")]), p("pomtrader", "red", [r("web5"), r("scheduler", "red")]), p("new", "green", [])]
+    return ScrollView { VStack(spacing: 12) { ProjectList(on: "MacBook Pro", all: list, projects: list) }.padding(16) }
+        .background(PM.bg).preferredColorScheme(.dark)
 }
 #endif
