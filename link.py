@@ -370,6 +370,9 @@ def _do(app, cmd: dict) -> dict:
         if not p:
             return {"ok": False, "error": "no such process", "http": 404}
         return {"ok": True, "log": pm.tail_log(path, lines=int(cmd.get("lines", 200))) if path else "(no log path set)"}
+    if kind == "move":
+        from procmon import move
+        return move.command(app, cmd)
     if kind == "update":
         return _update()
     return {"ok": False, "error": f"unknown command {kind}", "http": 400}

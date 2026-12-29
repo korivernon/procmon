@@ -75,6 +75,9 @@ def init_db():
             "ALTER TABLE procmon.processes ADD COLUMN IF NOT EXISTS only_platform VARCHAR"
         ))
         conn.execute(text(
+            "ALTER TABLE procmon.processes ADD COLUMN IF NOT EXISTS moved_to VARCHAR"
+        ))
+        conn.execute(text(
             "ALTER TABLE procmon.ai_calls ADD COLUMN IF NOT EXISTS requested_model VARCHAR"
         ))
         conn.execute(text(

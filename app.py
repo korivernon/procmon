@@ -132,9 +132,11 @@ if not app.secret_key:
     )
 nodes.register(app)       # /node/api/* (this machine, to a hub) and /api/nodes (other machines, here)
 from procmon import link
+from procmon import move
 from procmon import tripwire
 from procmon import ai_calllog
 from procmon import node_ai
+move.register(app)        # moving a project to another of the owner's computers (move.py)
 link.register(app)        # machines that call in to this hub: install links, poll, update (link.py)
 
 RECONCILE_INTERVAL_SECONDS = 15
@@ -394,7 +396,9 @@ def logout():
 # ---------------------------------------------------------------------------
 
 def _here(p: Process) -> tuple[bool, str]:
-    """Whether this process may run on this machine (machine.py): (ok, why not)."""
+    """Whether this process may run on this machine (machine.py, and move.py for a project moved to another one)."""
+    if p.moved_to:
+        return False, f"runs on {p.moved_to}"
     return machine.allowed(bool(p.live_only), p.only_platform)
 
 
@@ -1485,6 +1489,8 @@ def create_app():
     threading.Thread(target=claude_usage.watch_loop, daemon=True).start()  # reads transcripts (~15s cold), asks for tips
     native.start()          # Live Activity pushes for the iPhone app (needs the APNs key; a no-op without it)
     tripwire.start()        # past $10 of AI in a day, AI goes off everywhere until the owner turns it back on
+    if not os.environ.get("PROCMON_HUB_URL"):
+        threading.Thread(target=move.watch, args=(app,), daemon=True, name="move-watch").start()     # moves asked for on the hub
     link.start(app)         # a linked machine: keep a line open to the hub (PROCMON_HUB_URL/TOKEN)
     return app
 

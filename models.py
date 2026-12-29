@@ -123,6 +123,8 @@ class Process(Base):
     only_platform = Column(String, nullable=True)  # "darwin" | "linux": runs only there (the iMessage relay
                                                       # needs a Mac). NULL = anywhere.
 
+    moved_to = Column(String, nullable=True)  # the computer it was moved to (move.py): never started here while set
+
     created_at = Column(DateTime, default=datetime.utcnow)
 
     project = relationship("Project", back_populates="processes")

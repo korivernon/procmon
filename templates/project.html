@@ -20,6 +20,13 @@
   .pgrid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); align-items: start; }
   .pgrid > .card + .card { margin-top: 0; }
   .pcard.wide { grid-column: 1 / -1; }
+  .mv-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; font-size: 0.9rem; }
+  .mv-steps li { display: grid; grid-template-columns: 62px 1fr; gap: 10px; color: var(--muted); }
+  .mv-steps li:last-child { color: var(--text); font-weight: 600; }
+  .mv-steps time { font-variant-numeric: tabular-nums; font-size: 0.8rem; padding-top: 1px; }
+  .mv-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; font-size: 0.9rem; }
+  .mv-box { padding: 11px 13px; border-radius: var(--radius-sm); margin-bottom: 12px; font-size: 0.9rem; }
+  .mv-box.red { background: var(--red-soft); } .mv-box.amber { background: var(--amber-soft); } .mv-box.green { background: var(--green-soft); }
   .pcard button.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 </style>
 {% endblock %}
@@ -32,6 +39,7 @@
   </div>
   <div class="actions">
     <button type="button" data-open="settings">Settings</button>
+    <button type="button" id="mv-open" data-open="move" hidden>Move to…</button>
     <button type="button" class="primary" data-open="new-process">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New process
     </button>
@@ -128,6 +136,11 @@
 {% set perpetual_processes = project.processes | selectattr("run_mode", "equalto", "perpetual") | list %}
 {% set scheduled_processes = project.processes | selectattr("run_mode", "equalto", "scheduled") | list %}
 
+<div class="card" id="mv-live" style="margin-bottom:16px" hidden>
+  <div class="card-h"><h2 id="mv-live-h"></h2><span class="chip" id="mv-live-chip"></span></div>
+  <ol class="mv-steps" id="mv-steps"></ol>
+</div>
+
 {% if perpetual_processes %}
 <div class="section"><h2>Perpetual · {{ perpetual_processes | length }}</h2>
   <div class="pgrid">{% for p in perpetual_processes %}{{ process_card(p) }}{% endfor %}</div></div>
@@ -139,6 +152,17 @@
 {% if not project.processes %}
 <div class="empty">No processes yet. <a href="#" data-open="new-process">Add the first one.</a></div>
 {% endif %}
+
+<dialog id="move">
+  <div class="dlg-h"><h2>Move {{ project.name }}</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
+  <div class="dlg-b">
+    <p class="muted small" id="mv-from" style="margin-top:0"></p>
+    <div class="radio-cards" id="mv-to"></div>
+    <div id="mv-plan" aria-live="polite"></div>
+    <div class="actions" style="justify-content:flex-end; margin-top:14px"><button type="button" class="ghost" data-close>Cancel</button>
+      <button type="button" class="primary" id="mv-go" disabled>Move it</button></div>
+  </div>
+</dialog>
 
 <dialog id="new-process">
   <form method="post" action="{{ url_for('create_process', project_id=project.id) }}">
@@ -256,5 +280,79 @@ async function refresh() {
   } catch (e) { /* a missed poll just waits for the next one */ }
 }
 setInterval(refresh, 5000);
+
+// ---- moving it to another computer (move.py): pick one, see what's in the way, then watch the steps
+const NAME = {{ project.name | tojson }}, $ = id => document.getElementById(id);
+const line = (tag, text, cls) => Object.assign(document.createElement(tag), {textContent: text, className: cls || ""});
+const size = b => b < 1e6 ? "under 1 MB" : b < 1e9 ? Math.round(b / 1e6) + " MB" : (b / 1e9).toFixed(1) + " GB";
+let mvTo = null, mvTimer = null;
+async function mvAsk(path, body) {
+  try {
+    const res = await fetch("/api/move/" + path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+    return await res.json();
+  } catch (e) { return {ok: false, error: "No answer from procmon"}; }
+}
+async function mvOptions() {
+  const o = await mvAsk("options/" + encodeURIComponent(NAME));
+  if (!o.ok) return;
+  $("mv-open").hidden = o.stays || !o.computers.length;
+  $("mv-from").textContent = `It runs on ${o.from} now.`;
+  $("mv-to").replaceChildren(...o.computers.map(c => {
+    const l = document.createElement("label"), i = Object.assign(document.createElement("input"), {type: "radio", name: "mv-to", value: c.name, disabled: !c.online});
+    const s = line("span", c.name);
+    s.append(line("small", c.online ? "Online" : "Offline right now"));
+    i.onchange = () => mvCheck(c.name);
+    l.append(i, s);
+    return l;
+  }));
+  if (o.move && (o.move.status === "running" || Date.now() / 1000 - o.move.started < 86400)) mvShow(o.move);
+}
+async function mvCheck(to) {
+  mvTo = to;
+  $("mv-go").disabled = true;
+  $("mv-plan").replaceChildren(line("p", `Checking ${to}…`, "muted"));
+  const p = await mvAsk("check", {project: NAME, to});
+  if (mvTo !== to) return;
+  const out = [], box = (cls, head, items) => {
+    const d = line("div", "", "mv-box " + cls), ul = line("ul", "", "mv-list");
+    d.append(line("b", head));
+    if (items.length) { ul.append(...items.map(t => line("li", t))); d.append(ul); }
+    out.push(d);
+  };
+  if (!p.ok) box("red", p.error, []);
+  else if (p.block.length) box("red", `It can't move to ${to} yet`, p.block);
+  else {
+    box("green", `Ready to move to ${to}`, [
+      `${p.files.toLocaleString()} files (${size(p.bytes)})` + (p.schemas.length ? ` and its database (${size(p.db_bytes)})` : "") + " are copied first, while it keeps running.",
+      `Then it's off for a short while as it switches over${p.host ? `, and ${p.host} follows it` : ""}.`,
+      `If it doesn't work there, it goes back to ${p.from} by itself. The copy on ${p.from} is stopped and kept.`]);
+    $("mv-go").disabled = false;
+  }
+  if (p.ok && p.notes.length) box("amber", "Good to know", p.notes);
+  $("mv-plan").replaceChildren(...out);
+}
+$("mv-go").onclick = async () => {
+  $("mv-go").disabled = true;
+  const r = await mvAsk("start", {project: NAME, to: mvTo});
+  if (!r.ok) { pm.toast(r.error, true); return; }
+  $("move").close();
+  mvShow(r.move);
+};
+function mvShow(m) {
+  const [text, cls] = {running: ["Moving", "accent"], done: ["Done", "green"], back: ["Went back", "amber"], failed: ["Not moved", "red"]}[m.status] || [m.status, ""];
+  $("mv-live").hidden = false;
+  $("mv-live-h").textContent = `Move from ${m.from} to ${m.to}`;
+  $("mv-live-chip").textContent = text + (m.downtime ? ` · off for ${m.downtime} s` : "");
+  $("mv-live-chip").className = "chip " + cls;
+  $("mv-steps").replaceChildren(...m.steps.map(s => {
+    const li = document.createElement("li");
+    li.append(line("time", new Date(s.at * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})), line("span", s.text));
+    return li;
+  }));
+  clearTimeout(mvTimer);
+  if (m.status === "running") mvTimer = setTimeout(async () => { const r = await mvAsk(m.id); mvShow(r.ok ? r.move : m); }, 2000);
+  else if (mvTimer) { mvTimer = null; mvOptions(); }
+}
+mvOptions();
 </script>
 {% endblock %}
