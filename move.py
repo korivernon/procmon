@@ -58,6 +58,7 @@ SKIP = {".venv", "venv", ".git", "__pycache__", ".pytest_cache", ".mypy_cache", 
 STAY = {"procmon", "helm", "harbor", "ahia-id"}        # what a move itself needs, or what everything signs in with
 START_WAIT = 90
 _app = None
+_routes: list = []
 _lock = threading.Lock()
 
 
@@ -949,15 +950,14 @@ def ready(side: Side) -> None:
     from procmon import link
     if side.hub:
         return
-    from procmon import computers  # noqa: F401
     try:
         side.ask("ping", wait=60)
         return
     except Stop as e:
         if "unknown" not in str(e):
             raise
-    got = link.send(side.name, {"type": "update"}, timeout=300)
-    if not got.get("ok"):
+    got = link.send(side.name, {"type": "update"}, timeout=120)
+    if not got.get("ok") and "didn't answer" not in (got.get("error") or ""):     # its answer can get lost as it restarts (12/29): asked below
         raise Stop(f"procmon on {side.name} is too old to move projects and couldn't be updated: {got.get('error')}")
     end = time.time() + 420
     while time.time() < end:
@@ -1138,7 +1138,11 @@ def piece(mid, stage, n):
 def register(app) -> None:
     global _app
     from procmon.auth import login_required
-    _app = app
+    _app = _app or app
+    if _routes:                                 # procmon runs as __main__, and its own modules import procmon.app a second time
+        app.register_blueprint(bp)
+        return
+    _routes.append(True)
 
     def answer(fn):
         try:
