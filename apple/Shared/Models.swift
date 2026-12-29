@@ -177,6 +177,8 @@ struct ProjectStatus: Decodable, Identifiable {
         var last_started_at: String?
         var last_stopped_at: String?
         var off_here: String?
+        /// the computer it runs on instead, when procmon knows
+        var runs_on: String?
         var log_bytes_24h: String?
         var awaiting_restart_confirmation: Bool?
         /// only on a project's own page
@@ -184,10 +186,14 @@ struct ProjectStatus: Decodable, Identifiable {
         var memory: Double?
         /// set up to run on another computer (procmon says why in off_here)
         var elsewhere: Bool { !(off_here ?? "").isEmpty }
+        /// "Runs on VSERVER", or why it's off on this one
+        var place: String { (runs_on ?? "").isEmpty ? "Not on this computer: \(off_here ?? "")" : "Runs on \(runs_on!)" }
         var isDown: Bool { status == "red" && !elsewhere && desired_state != "stopped" }
     }
     var id: String
     var name: String
+    /// where it runs, by name
+    var computer: String?
     var public_url: String?
     var status: String
     var usage_24h: String?
@@ -245,6 +251,7 @@ struct ProcessDetail: Decodable {
     var status: String
     var desired_state: String?
     var off_here: String?
+    var runs_on: String?
     var machine: String?
     var run_mode: String?
     var schedule_cron: String?

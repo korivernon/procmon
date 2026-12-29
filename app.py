@@ -107,6 +107,7 @@ from procmon import ai_history
 from procmon import ai_recap
 from procmon import ai_usage
 from procmon import claude_usage
+from procmon import computers
 from procmon import emailer
 from procmon import machine
 from procmon import native
@@ -442,7 +443,7 @@ def _project_view_data(session_db, project: Project) -> dict:
             "id": p.id, "name": p.name, "command": p.command,
             "working_dir": p.working_dir, "autostart": p.autostart,
             "live_only": bool(p.live_only), "only_platform": p.only_platform or "",
-            "off_here": "" if _here(p)[0] else _here(p)[1],
+            **computers.placed(p, *_here(p)),
             "status": status, "desired_state": p.desired_state,
             "run_mode": p.run_mode, "schedule_cron": p.schedule_cron,
             "db_tables": ", ".join(p.db_tables or []),
@@ -455,6 +456,7 @@ def _project_view_data(session_db, project: Project) -> dict:
         })
     return {
         "id": project.id, "name": project.name, "public_url": project.public_url,
+        "computer": computers.of(process_rows),
         "status": pm.compute_project_status(statuses),
         "processes": process_rows,
     }

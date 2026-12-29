@@ -21,7 +21,7 @@ import psutil
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import func
 
-from procmon import machine
+from procmon import computers, machine
 from procmon import process_manager as pm
 from procmon.models import AiCall, Process, ProcessEvent, Project, UsageSample
 
@@ -120,7 +120,7 @@ def detail(db, process_id: str) -> dict | None:
     return {
         "id": p.id, "name": p.name, "project": p.project.name, "public_url": p.project.public_url,
         "status": pm.compute_process_status(p.run_mode, desired, p.pid, p.process_start_time, p.last_exit_code),
-        "desired_state": p.desired_state, "off_here": "" if here else why, "machine": machine.name(),
+        "desired_state": p.desired_state, **computers.placed(p, here, why), "machine": machine.name(),
         "run_mode": p.run_mode, "schedule_cron": p.schedule_cron, "next_run": next_run(p),
         "autostart": bool(p.autostart), "live_only": bool(p.live_only), "gave_up": bool(p.auto_restart_abandoned),
         "awaiting_restart_confirmation": bool(p.awaiting_restart_confirmation),
@@ -149,7 +149,7 @@ def project(db, project_id: str) -> dict | None:
         rows.append({
             "id": p.id, "name": p.name, "run_mode": p.run_mode, "schedule_cron": p.schedule_cron,
             "status": pm.compute_process_status(p.run_mode, desired, p.pid, p.process_start_time, p.last_exit_code),
-            "desired_state": p.desired_state, "off_here": "" if here else why, "last_exit_code": p.last_exit_code,
+            "desired_state": p.desired_state, **computers.placed(p, here, why), "last_exit_code": p.last_exit_code,
             "last_started_at": _iso(p.last_started_at), "last_stopped_at": _iso(p.last_stopped_at),
             "awaiting_restart_confirmation": bool(p.awaiting_restart_confirmation),
             "cpu": r["cpu"] if r else None, "memory": r["memory"] if r else None,

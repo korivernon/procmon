@@ -9,6 +9,8 @@
 #               there and what needs a look. GET /api/computers (nodes.py), for the dashboard and the iPhone app.
 #   remember()  the hub keeps each machine's last figures and check-in in ~/.config/procmon/computers.json, so an
 #               offline one can say when it was last heard from after the hub restarts. No commands or logs in there.
+#   where()     which linked computer runs a process that's off on this one, so pages say "Runs on VSERVER", not
+#               "another computer" (asked 12/29: "they should state the computer that it is running on").
 # ----------------------------------------------------------------------------
 
 from __future__ import annotations
@@ -114,13 +116,41 @@ def remember(name: str, status: dict) -> None:
         _saved[name] = now
         try:
             data = _load()
-            data[name] = {"seen": now, "platform": status.get("platform"), "system": status.get("system")}
+            data[name] = {"seen": now, "platform": status.get("platform"), "system": status.get("system"),
+                          "runs": _runs(status.get("projects"))}
             STATE.parent.mkdir(parents=True, exist_ok=True)
             tmp = STATE.with_suffix(".tmp")
             tmp.write_text(json.dumps(data))
             tmp.replace(STATE)
         except OSError:
             pass
+
+
+def _runs(projects) -> list[list[str]]:
+    """[project, process] names set up to run on the machine that reported them."""
+    return [[proj["name"], p["name"]] for proj in projects or [] for p in proj.get("processes", []) if not p.get("off_here")]
+
+
+def where(project: str, process: str) -> str:
+    """The linked computer that runs it, "" when none is known to. An offline one counts from its last check-in."""
+    from procmon import link
+    kept = _load()
+    for n in link.statuses():
+        if [project, process] in (_runs(n["projects"]) or kept.get(n["name"], {}).get("runs", [])):
+            return n["name"]
+    return ""
+
+
+def placed(p, here: bool, why: str) -> dict:
+    """A process row's off_here (why it isn't on this computer) and runs_on (the one it's on instead, if known)."""
+    on = "" if here else where(p.project.name, p.name)
+    return {"off_here": "" if here else f"runs on {on}" if on else why, "runs_on": on}
+
+
+def of(rows: list[dict]) -> str:
+    """The computer or computers a project runs on: "MacBook Pro", "VSERVER", "MacBook Pro + VSERVER"."""
+    names = [r.get("runs_on") or ("" if r.get("off_here") else hub_name()) for r in rows]
+    return " + ".join(dict.fromkeys(n for n in names if n))
 
 
 def hub_name() -> str:

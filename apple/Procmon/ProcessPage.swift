@@ -80,7 +80,7 @@ struct ProcessPage: View {
 
     private func state(_ d: ProcessDetail) -> String {
         if d.running != nil { return "Running" }
-        if d.elsewhere { return "Not on this computer" }
+        if d.elsewhere { return (d.runs_on ?? "").isEmpty ? "Not on this computer" : "Runs on \(d.runs_on!)" }
         if d.run_mode == "scheduled" { return d.status == "green" ? "Waiting for its next run" : "Needs a look" }
         return d.desired_state == "stopped" ? "Stopped" : "Down"
     }
@@ -90,7 +90,7 @@ struct ProcessPage: View {
         func ago(_ s: String?) -> String? {
             Fmt.date(s).map { "\($0.formatted(date: .abbreviated, time: .shortened)) (\($0.formatted(.relative(presentation: .named))))" }
         }
-        if d.running == nil, let why = d.off_here, !why.isEmpty { out.append(why) }
+        if d.running == nil, let why = d.off_here, !why.isEmpty, (d.runs_on ?? "").isEmpty { out.append(why) }
         if let t = ago(d.last_started_at) { out.append((d.run_mode == "scheduled" ? "Last ran " : "Started ") + t) }
         if d.running == nil, d.run_mode != "scheduled", let t = ago(d.last_stopped_at) { out.append("Stopped " + t) }
         if let t = ago(d.next_run) { out.append("Next run " + t) }

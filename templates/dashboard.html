@@ -83,6 +83,7 @@
         <span class="name grow ellipsis">{{ project.name }}</span>
         <span class="chip" id="project-chip-{{ project.id }}"></span>
       </div>
+      <div class="muted small" id="on-{{ project.id }}">{{ project.computer }}</div>
       {% if project.public_url %}<span class="proj-url ellipsis" data-href="{{ project.public_url }}">{{ project.public_url | replace("https://", "") }} ↗</span>{% endif %}
       {% if project.processes %}
       <div class="procs">
@@ -159,6 +160,8 @@ function apply(projects) {
       chip.className = "chip " + (down ? "red" : up ? "green" : "");
       chip.textContent = down ? `${down} down` : proj.processes.length ? `${up}/${proj.processes.length} up` : "empty";
     }
+    const on = document.getElementById("on-" + proj.id);
+    if (on) on.textContent = proj.computer || "";
     const card = document.querySelector(`[data-project-id="${proj.id}"]`);
     if (card) { card.dataset.kinds = [...kinds].join(" "); order.push([worst, proj.name.toLowerCase(), card]); }
   }

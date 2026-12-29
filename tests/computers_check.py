@@ -41,6 +41,23 @@ assert not bb["online"] and bb["status"] == "offline" and bb["error"].startswith
 assert never["error"] == "hasn't checked in yet" and old["system"] is None and old["status"] == "green"
 assert new["status"] == "red" and (new["running"], new["processes"]) == (0, 1)
 
+# where a process that's off here runs: from a machine that's on, and from the last check-in of one that's off
+from types import SimpleNamespace as NS
+c._saved.clear()
+c.remember("VSERVER", {"projects": [{"name": "amtrakker", "processes": [proc(name="web"), proc(name="relay", off_here="x")]}]})
+p = lambda n: NS(name=n, project=NS(name="amtrakker"))
+for on, listed in ((False, []), (True, [{"name": "amtrakker", "processes": [proc(name="web")]}])):
+    link.statuses = lambda: [{**base, "name": "birkbluff", "ok": True, "projects": one()},
+                             {**base, "name": "VSERVER", "ok": on, "projects": listed}]
+    try:
+        assert c.placed(p("web"), False, "why") == {"off_here": "runs on VSERVER", "runs_on": "VSERVER"}
+        assert c.placed(p("relay"), False, "why") == {"off_here": "why", "runs_on": ""}
+        assert c.placed(p("web"), True, "") == {"off_here": "", "runs_on": ""}
+    finally:
+        link.statuses = real
+assert c.of([{"runs_on": "VSERVER", "off_here": "x"}]) == "VSERVER" and c.of([{"off_here": "x"}]) == "" == c.of([])
+assert c.of([{"off_here": ""}, {"runs_on": "VSERVER", "off_here": "x"}, {"off_here": ""}]) == c.hub_name() + " + VSERVER"
+
 app = Flask(__name__)
 app.secret_key = "t"
 app.add_url_rule("/login", "login", lambda: "sign in")

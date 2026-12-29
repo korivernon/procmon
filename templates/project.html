@@ -56,7 +56,7 @@
       <div class="mono-line" title="Tap to see the whole command">{{ p.command }}</div>
     </div>
   </div>
-  <div class="meta">{% if p.run_mode == "scheduled" %}<span class="chip accent" title="cron schedule">⏱ {{ p.schedule_cron }}</span>{% endif %}{% if p.run_mode == "perpetual" and p.autostart %}<span class="chip">Autostart</span>{% endif %}{% if p.live_only %}<span class="chip">Live machine only</span>{% endif %}{% if p.only_platform %}<span class="chip">{{ {"darwin": "Mac", "linux": "Linux", "windows": "Windows"}.get(p.only_platform, p.only_platform) }} only</span>{% endif %}{% if p.off_here %}<span class="chip amber">Off here: {{ p.off_here }}</span>{% endif %}</div>
+  <div class="meta">{% if p.run_mode == "scheduled" %}<span class="chip accent" title="cron schedule">⏱ {{ p.schedule_cron }}</span>{% endif %}{% if p.run_mode == "perpetual" and p.autostart %}<span class="chip">Autostart</span>{% endif %}{% if p.live_only %}<span class="chip">Live machine only</span>{% endif %}{% if p.only_platform %}<span class="chip">{{ {"darwin": "Mac", "linux": "Linux", "windows": "Windows"}.get(p.only_platform, p.only_platform) }} only</span>{% endif %}{% if p.off_here %}<span class="chip amber">{{ "Runs on " ~ p.runs_on if p.runs_on else "Off here: " ~ p.off_here }}</span>{% endif %}</div>
   <div class="facts">
     {% if p.last_started_at %}<span>Started <b class="local-time" data-iso="{{ p.last_started_at }}">{{ p.last_started_at }}</b></span>{% endif %}
     {% if p.last_stopped_at and (not p.last_started_at or p.last_stopped_at > p.last_started_at) %}<span>Stopped <b class="local-time" data-iso="{{ p.last_stopped_at }}">{{ p.last_stopped_at }}</b></span>{% endif %}

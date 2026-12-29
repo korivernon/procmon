@@ -78,7 +78,7 @@ struct MachineProcessPage: View {
     }
 
     private func state(_ p: ProjectStatus.Proc) -> String {
-        if p.elsewhere { return "Runs on another computer" }
+        if p.elsewhere { return (p.runs_on ?? "").isEmpty ? "Not on this computer" : "Runs on \(p.runs_on!)" }
         if p.status == "green" { return "Running" }
         if p.run_mode == "scheduled" { return p.status == "red" ? "Last run failed" : "Waiting for its next run" }
         if p.desired_state == "stopped" { return "Stopped" }

@@ -323,7 +323,7 @@ const pm = {
   // What a process's dot means in words. Perpetual: red is both "meant to run but isn't" (down) and "stopped on
   // purpose"; scheduled: never red, amber is a failed last run or one that hasn't run yet.
   status(p) {
-    if (p.off_here) return ["Off here", "", "stopped"];
+    if (p.off_here) return [p.runs_on ? "On " + p.runs_on : "Off here", "", "stopped"];
     if (p.run_mode === "scheduled") {
       if (p.status === "green") return p.desired_state === "running" ? ["Running now", "green", "running"] : ["Idle · last run OK", "", "ok"];
       return p.last_exit_code == null ? ["Not run yet", "", "ok"] : [`Last run failed (exit ${p.last_exit_code})`, "amber", "failing"];

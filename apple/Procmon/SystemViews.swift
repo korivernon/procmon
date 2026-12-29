@@ -232,10 +232,14 @@ struct ProjectCard: View {
     private var dot: Color { p.processes.allSatisfy(\.elsewhere) ? PM.faint : PM.status(p.status) }
 
     private var line: String {
+        let on = machine ?? ProjectsView.hub
         let here = p.processes.filter { !$0.elsewhere }
         let up = here.filter { $0.status == "green" }.count
         let away = p.processes.count - here.count
-        return here.isEmpty ? "Runs on another computer" : "\(up) of \(here.count) running" + (away > 0 ? " · \(away) elsewhere" : "")
+        if p.processes.isEmpty { return "No processes yet" }
+        let other = p.processes.first { $0.elsewhere && !($0.runs_on ?? "").isEmpty }?.runs_on
+        if here.isEmpty { return other.map { "Runs on \($0)" } ?? "Not on \(on)" }
+        return "\(on) · \(up) of \(here.count) running" + (away > 0 ? " · \(away) on \(other ?? "another computer")" : "")
     }
 }
 
@@ -259,11 +263,11 @@ struct ProcessRow: View {
     }
 
     private var detail: String {
+        if proc.elsewhere { return proc.place }
         var bits: [String] = []
         if proc.run_mode == "scheduled", let c = proc.schedule_cron { bits.append("Scheduled · \(c)") }
         else if proc.desired_state == "stopped" { bits.append("Stopped") }
         else { bits.append(proc.status == "green" ? "Running" : proc.status == "red" ? "Down" : "Starting") }
-        if let s = proc.off_here, !s.isEmpty { bits.append(s) }
         if let d = Fmt.date(proc.status == "green" ? proc.last_started_at : proc.last_stopped_at) {
             bits.append((proc.status == "green" ? "since " : "") + d.formatted(.relative(presentation: .named)))
         }
