@@ -35,3 +35,7 @@ or an app to filter. The daily limit can be changed on the limit card.
 
 **Usage › AI API › Billed to your keys** (12/26): paste a Claude or OpenAI admin key there (or on the web page) to see everything billed.
 procmon checks it with the provider and keeps it on the Mac (`~/.config/procmon/admin_keys.json`, 0600); the phone doesn't store it.
+
+**Projects by computer** (12/29): pick a computer at the top (MacBook Pro, birkbluff, VSERVER...) or see them all, each with its own
+projects. The Computers card has each one's system status from `/api/computers` (`computers.py`): CPU, memory, disk, uptime, battery and
+what needs a look. A linked computer sends its figures with every check-in, once its procmon is updated.

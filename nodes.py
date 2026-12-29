@@ -149,6 +149,14 @@ def _status_of(name: str) -> dict:
         return {"name": name, "url": url, "ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
 
 
+@bp.route("/api/computers")
+@login_required
+def hub_computers():
+    """This computer and every linked one: online, CPU, memory, disk, uptime and what needs a look (computers.py)."""
+    from procmon import computers
+    return jsonify(computers.everyone())
+
+
 @bp.route("/api/nodes")
 @login_required
 def hub_nodes():

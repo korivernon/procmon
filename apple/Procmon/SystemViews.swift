@@ -4,20 +4,49 @@ import SwiftUI
 
 struct ProjectsView: View {
     @State private var projects: [ProjectStatus]?
+    @State private var machines: [Machine] = []
+    @State private var computers: [Computer] = []
     @State private var error: String?
+    @State private var machinesError: String?
     @State private var filter = "All"
+    @State private var machine = "All"          // "All", Self.hub, or a linked computer's name
+    /// the computer the app talks to; the others report to it
+    static let hub = "MacBook Pro"
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
-                    ScreenHeader(title: "Projects", sub: projects.map(summary))
+                    ScreenHeader(title: "Projects", sub: projects.map { summary(here($0) + machines.flatMap(\.current)) })
                     Picker("Show", selection: $filter) {
                         Text("All").tag("All"); Text("Problems").tag("Problems"); Text("Running").tag("Running")
                     }.pickerStyle(.segmented)
                     if let projects {
-                        ForEach(shown(projects)) { p in ProjectCard(p: p) }
-                        if shown(projects).isEmpty {
+                        if !machines.isEmpty { machinePicker }
+                        if machine == "All" {
+                            if !computers.isEmpty { ComputersCard(list: computers) { n in withAnimation(.snappy) { machine = n } } }
+                        } else if let c = computers.first(where: { $0.name == machine || ($0.hub && machine == Self.hub) }) {
+                            ComputerCard(c: c)
+                        }
+                        if let machinesError { Text(machinesError).font(.caption).foregroundStyle(PM.amber) }
+                        let mine = machine == "All" || machine == Self.hub ? shown(here(projects)) : []
+                        let others = machines.filter { machine == "All" || machine == $0.name }
+                        if !mine.isEmpty {
+                            if !machines.isEmpty { MachineHeader(name: Self.hub, projects: here(projects)) }
+                            ForEach(mine) { p in ProjectCard(p: p) }
+                        }
+                        ForEach(others) { m in
+                            let list = shown(m.current)
+                            if !list.isEmpty || filter == "All" || machine == m.name {
+                                MachineHeader(name: m.name, projects: m.current, offline: m.ok ? nil : m.error ?? "isn't answering")
+                                ForEach(list) { p in ProjectCard(p: p, machine: m.name) }
+                                if m.ok && m.current.isEmpty {
+                                    Text("procmon is running there, with no projects set up.").font(.subheadline).foregroundStyle(PM.muted)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+                        if mine.isEmpty && others.allSatisfy({ shown($0.current).isEmpty }) && filter != "All" {
                             Text(filter == "Problems" ? "Nothing's wrong." : "Nothing here.").foregroundStyle(PM.muted)
                                 .padding(.top, 30)
                         }
@@ -30,7 +59,12 @@ struct ProjectsView: View {
             }
             .background(PM.bg)
             .refreshable { await load() }
-            .task { await load() }
+            .task {
+                while !Task.isCancelled {
+                    await load()
+                    try? await Task.sleep(for: .seconds(20))
+                }
+            }
         }
     }
 
@@ -38,6 +72,39 @@ struct ProjectsView: View {
         let procs = ps.flatMap(\.processes)
         let bad = procs.filter { $0.isDown }.count
         return "\(ps.count) projects · \(procs.count) processes" + (bad > 0 ? " · \(bad) down" : "")
+    }
+
+    /// This computer's list without the projects that really run on another one listed below.
+    private func here(_ ps: [ProjectStatus]) -> [ProjectStatus] {
+        let there = Set(machines.flatMap { $0.projects ?? [] }.map(\.name))
+        return ps.filter { p in p.processes.isEmpty || !p.processes.allSatisfy(\.elsewhere) || !there.contains(p.name) }
+    }
+
+    /// One computer at a time, or all of them; a gray dot is one that's off.
+    private var machinePicker: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                chip("All", dot: nil)
+                chip(Self.hub, dot: PM.green)
+                ForEach(machines) { m in chip(m.name, dot: m.ok ? PM.green : PM.faint) }
+            }
+        }
+    }
+
+    private func chip(_ name: String, dot: Color?) -> some View {
+        let on = machine == name
+        return Button { withAnimation(.snappy) { machine = name } } label: {
+            HStack(spacing: 6) {
+                if let dot { Circle().fill(dot).frame(width: 7, height: 7) }
+                Text(name).font(.subheadline.weight(.medium))
+            }
+            .padding(.horizontal, 14).frame(minHeight: 44)
+            .foregroundStyle(on ? PM.text : PM.muted)
+            .background(on ? PM.accent.opacity(0.28) : PM.card, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name + (dot == PM.faint ? ", offline" : "")).accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func shown(_ ps: [ProjectStatus]) -> [ProjectStatus] {
@@ -49,13 +116,56 @@ struct ProjectsView: View {
     }
 
     private func load() async {
+        async let others: Void = loadMachines()     // asked for alongside, so a slow answer doesn't hold up the list
+        async let status: Void = loadComputers()
+        await loadHere()
+        await others
+        await status
+    }
+
+    private func loadComputers() async {
+        // left as it was when it can't be had: the lists still say what's running and what's offline
+        if let c: [Computer] = try? await API.get("/api/computers", timeout: 30) { computers = c }
+    }
+
+    private func loadMachines() async {
+        do {
+            machines = try await API.get("/api/nodes", timeout: 30)
+            machinesError = nil
+            if machine != "All", machine != Self.hub, !machines.contains(where: { $0.name == machine }) { machine = "All" }
+        } catch { if !Task.isCancelled { machinesError = "Couldn't get the other computers. Pull down to try again." } }
+    }
+
+    private func loadHere() async {
         do { projects = try await API.get("/api/status", timeout: 30); error = nil }
         catch { self.error = (error as? APIError)?.message ?? "Can't reach procmon." }
     }
 }
 
+/// A computer's name over its projects.
+struct MachineHeader: View {
+    var name: String
+    var projects: [ProjectStatus]
+    var offline: String?
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(name).font(.system(.title3, design: .rounded).weight(.bold)).foregroundStyle(PM.text)
+            Spacer()
+            Text(offline.map { "Offline · " + $0 } ?? running).font(.caption).foregroundStyle(PM.muted).multilineTextAlignment(.trailing)
+        }
+        .padding(.top, 10).padding(.horizontal, 4)
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+    }
+    private var running: String {
+        let here = projects.flatMap(\.processes).filter { !$0.elsewhere }
+        return here.isEmpty ? "" : "\(here.filter { $0.status == "green" }.count) of \(here.count) running"
+    }
+}
+
 struct ProjectCard: View {
     var p: ProjectStatus
+    /// the linked computer it's on; nil for the one the app talks to
+    var machine: String?
     /// What was tapped; until then a yellow project, or one with something down, is open by itself (asked 12/26).
     @State private var tapped: Bool?
     @State private var shown: ProjectStatus.Proc?
@@ -105,8 +215,18 @@ struct ProjectCard: View {
             }
         }
         .onChange(of: p.status) { tapped = nil }
-        .sheet(item: $shown) { proc in PopUp { ProcessPage(id: proc.id, name: proc.name) } }
-        .sheet(isPresented: $page) { PopUp { ProjectPage(id: p.id, name: p.name) } }
+        .sheet(item: $shown) { proc in
+            PopUp {
+                if let machine { MachineProcessPage(machine: machine, project: p, start: proc) }
+                else { ProcessPage(id: proc.id, name: proc.name) }
+            }
+        }
+        .sheet(isPresented: $page) {
+            PopUp {
+                if let machine { MachineProjectPage(machine: machine, p: p) }
+                else { ProjectPage(id: p.id, name: p.name) }
+            }
+        }
     }
 
     private var dot: Color { p.processes.allSatisfy(\.elsewhere) ? PM.faint : PM.status(p.status) }

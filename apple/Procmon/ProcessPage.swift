@@ -256,6 +256,7 @@ struct PartsPage: View {
 struct LogPage: View {
     var id: String
     var name: String
+    var machine: String?          // on a linked computer; procmon asks it for the lines
     @State private var text: String?
     @State private var error: String?
     @State private var count = 300
@@ -311,6 +312,10 @@ struct LogPage: View {
         }
     }
 
+    private var path: String {
+        machine.map { "/nodes/" + ($0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $0) } ?? ""
+    }
+
     private func color(_ s: String) -> Color {
         if s.contains("ERROR") || s.contains("CRITICAL") || s.contains("Traceback") || s.contains("Exception") { return PM.red }
         return s.contains("WARN") ? PM.amber : PM.text.opacity(0.85)
@@ -318,7 +323,7 @@ struct LogPage: View {
 
     private func load() async {
         do {
-            let l: ProcessLog = try await API.get("/processes/\(id)/logs?lines=\(count)")
+            let l: ProcessLog = try await API.get(path + "/processes/\(id)/logs?lines=\(count)", timeout: machine == nil ? 20 : 45)
             if l.log != text { text = l.log }
             error = nil
         } catch is CancellationError {

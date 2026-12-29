@@ -194,6 +194,44 @@ struct ProjectStatus: Decodable, Identifiable {
     var processes: [Proc]
 }
 
+/// GET /api/nodes -- the other computers' procmons, each with its own projects
+struct Machine: Decodable, Identifiable {
+    var name: String
+    var ok: Bool
+    var error: String?
+    var projects: [ProjectStatus]?
+    var id: String { name }
+    /// what's running there now; an offline one's last list is old, so it isn't shown as if it were current
+    var current: [ProjectStatus] { ok ? projects ?? [] : [] }
+}
+
+/// GET /api/computers -- how each computer is doing (computers.py)
+struct Computer: Decodable, Identifiable {
+    struct System: Decodable {
+        var os: String?
+        var cpu: Double?
+        var mem_total: Double?
+        var mem_used: Double?
+        var disk_total: Double?
+        var disk_free: Double?
+        var boot: Double?
+        var battery: Int?
+        var charging: Bool?
+    }
+    struct Issue: Decodable { var level: String; var text: String }
+    var name: String
+    var hub: Bool
+    var online: Bool
+    var error: String?
+    var status: String
+    var platform: String?
+    var system: System?
+    var issues: [Issue]
+    var processes: Int
+    var running: Int
+    var id: String { name }
+}
+
 /// GET /api/app/process/<id> -- one process up close
 struct ProcessDetail: Decodable {
     struct Part: Decodable, Identifiable { var pid: Int; var name: String; var cpu: Double; var memory: Double; var threads: Int; var id: Int { pid } }

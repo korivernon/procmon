@@ -25,11 +25,12 @@ os.environ["PROCMON_BASE_URL"] = HUB
 import requests  # noqa: E402
 from werkzeug.serving import make_server  # noqa: E402
 
-from procmon import link  # noqa: E402
+from procmon import computers, link  # noqa: E402
 from procmon.app import app  # noqa: E402
 from procmon.db import get_session  # noqa: E402
 from procmon.models import NodeLink  # noqa: E402
 
+computers.STATE = Path(tempfile.mkdtemp()) / "computers.json"      # not the hub's own notes
 failures = []
 NAME = "link-check-node"
 

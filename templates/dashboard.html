@@ -18,6 +18,14 @@
   .proc .st.red { color: var(--red); font-weight: 600; } .proc .st.amber { color: var(--amber); } .proc .st.green { color: var(--muted); }
   .stat[data-filter] { cursor: pointer; transition: border-color .15s; }
   .stat[data-filter]:hover, .stat.picked { border-color: var(--accent); }
+  /* each computer's system status (computers.py) */
+  #computers { grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); margin: 22px 0; }
+  .pc { display: grid; gap: 8px; align-content: start; }
+  .pc.off { opacity: 0.7; }
+  .pc-m { display: grid; grid-template-columns: 1fr auto; font-size: 0.82rem; gap: 3px 8px; }
+  .pc-m i { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: var(--border); overflow: hidden; }
+  .pc-m b { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+  .pc-red { color: var(--red); } .pc-amber { color: var(--amber); }
   /* other machines (nodes.py) */
   .node-h { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
   .node-h h2 { margin: 0; }
@@ -62,6 +70,8 @@
   <div class="stat amber" data-filter="failing"><div class="v" id="n-failing">–</div><div class="k">scheduled runs failing</div></div>
   <div class="stat" data-filter="stopped"><div class="v" id="n-stopped">–</div><div class="k">stopped or off here</div></div>
 </div>
+
+<div class="grid" id="computers" aria-label="Computers"></div>
 
 <div class="section">
   <div class="grid" id="projects">
@@ -274,6 +284,31 @@ document.getElementById("nodes").addEventListener("click", async ev => {
 });
 refreshNodes();
 setInterval(refreshNodes, 15000);
+// ---- Computers (computers.py): how each one is doing
+const gb = b => (b / 1073741824).toFixed(b < 107374182400 ? 1 : 0) + " GB";
+function upFor(boot) { const h = (Date.now() / 1000 - boot) / 3600; return h < 1 ? "under an hour" : h < 48 ? Math.floor(h) + " h" : Math.floor(h / 24) + " days"; }
+function meter(label, pct, text) {
+  return `<div class="pc-m"><span class="muted">${label}</span><span>${esc(text)}</span><i><b style="width:${Math.min(100, Math.max(1, pct))}%"></b></i></div>`;
+}
+async function refreshComputers() {
+  let list;
+  try { const r = await fetch("/api/computers"); if (!r.ok) return; list = await r.json(); } catch (e) { return; }
+  document.getElementById("computers").innerHTML = list.map(c => {
+    const s = c.system || {}, on = c.online, m = [];
+    if (on && s.cpu != null) m.push(meter("CPU", s.cpu, Math.round(s.cpu) + "%"));
+    if (on && s.mem_total) m.push(meter("Memory", 100 * s.mem_used / s.mem_total, `${gb(s.mem_used)} of ${gb(s.mem_total)}`));
+    if (s.disk_total) m.push(meter("Disk", 100 * (1 - s.disk_free / s.disk_total), gb(s.disk_free) + " free"));
+    const foot = on ? [`${c.running} of ${c.processes} running`, s.boot ? "up " + upFor(s.boot) : "", s.os || c.platform].filter(Boolean).join(" · ") : c.error;
+    return `<div class="card pc ${on ? "" : "off"}"><div class="proj-h"><span class="dot ${on ? esc(c.status) : ""}"></span>
+      <span class="name grow ellipsis">${esc(c.name)}</span><span class="muted small">${on ? "" : "Offline"}</span></div>
+      ${m.join("")}${on && !c.system ? '<div class="muted small">No system figures until procmon there is updated</div>' : ""}
+      ${c.issues.map(i => `<div class="small pc-${esc(i.level)}">${esc(i.text)}</div>`).join("")}
+      <div class="muted small">${esc(foot)}</div></div>`;
+  }).join("");
+}
+refreshComputers();
+setInterval(refreshComputers, 15000);
+
 // ---- Add a machine (link.py): a one-time install line per kind of computer
 document.getElementById("add-machine-btn").addEventListener("click", async () => {
   const dlg = document.getElementById("add-machine"), box = document.getElementById("add-machine-b");

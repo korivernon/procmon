@@ -224,6 +224,9 @@ def poll():
         return jsonify({"error": "bad token"}), 401
     n = _node(name)
     status = request.get_json(silent=True)
+    if status:
+        from procmon import computers
+        computers.remember(name, status)
     with n["cond"]:
         if status:
             n["status"] = status
@@ -283,7 +286,8 @@ def statuses() -> list[dict]:
         online = now - n["seen"] < ONLINE_FOR
         row = {"name": name, "url": "", "linked": True, "ok": online, "version": st.get("version"),
                "hub_version": version(), "seen": n["seen"] or None, "platform": st.get("platform"),
-               "role": st.get("role"), "machine": st.get("machine"), "projects": st.get("projects", [])}
+               "role": st.get("role"), "machine": st.get("machine"), "projects": st.get("projects", []),
+               "system": st.get("system")}
         if not online:
             row["error"] = ("hasn't checked in for " + _ago(now - n["seen"])) if n["seen"] else \
                 "hasn't checked in since the hub started"
@@ -328,7 +332,9 @@ def _local_status() -> dict:
     from procmon.models import Project
     with get_session() as db:
         projects = [A._project_view_data(db, p) for p in db.query(Project).order_by(Project.name).all()]
+    from procmon import computers
     return {"machine": machine.name(), "role": machine.role(), "platform": machine.platform(), "version": version(),
+            "system": computers.snapshot(),
             "projects": json.loads(json.dumps(projects, default=str))}
 
 
