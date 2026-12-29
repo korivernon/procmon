@@ -141,6 +141,14 @@
   <ol class="mv-steps" id="mv-steps"></ol>
 </div>
 
+<div class="card" id="code" style="margin-bottom:16px" hidden>
+  <div class="card-h"><h2 id="code-h"></h2><button type="button" class="sm primary" id="code-send">Send update</button></div>
+  <div id="code-now" class="small" aria-live="polite"></div>
+  <ul class="mv-list" id="code-list"></ul>
+  <div class="row between" style="margin-top:12px"><div><b class="small">Send by itself</b><div class="small muted">After each commit<span id="code-branch"></span></div></div>
+    <button type="button" class="switch" role="switch" id="code-auto" aria-checked="false" aria-label="Send updates by itself"></button></div>
+</div>
+
 {% if perpetual_processes %}
 <div class="section"><h2>Perpetual · {{ perpetual_processes | length }}</h2>
   <div class="pgrid">{% for p in perpetual_processes %}{{ process_card(p) }}{% endfor %}</div></div>
@@ -261,9 +269,9 @@ function apply(project) {
     const dot = document.getElementById("dot-" + p.id);
     if (dot) dot.className = "dot " + p.status;
     if (p.run_mode === "perpetual") {
-      const running = p.status === "green";
+      const running = p.status === "green" && !p.off_here;
       const start = document.getElementById("start-" + p.id);
-      if (start) start.hidden = running;
+      if (start) start.hidden = running || !!p.off_here;
       document.querySelectorAll(".running-" + p.id).forEach(b => b.hidden = !running);
       const crash = document.getElementById("crash-" + p.id);
       if (crash && running) crash.remove();
@@ -354,5 +362,47 @@ function mvShow(m) {
   else if (mvTimer) { mvTimer = null; mvOptions(); }
 }
 mvOptions();
+
+// ---- new code for a project that runs on another computer (send_update.py)
+let codeTimer = null;
+async function codeAsk(path, body) {
+  try {
+    const res = await fetch("/api/code/" + encodeURIComponent(NAME) + path, path ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})} : {});
+    return await res.json();
+  } catch (e) { return {ok: false, error: "No answer from procmon"}; }
+}
+async function codeShow() {
+  clearTimeout(codeTimer);
+  const c = await codeAsk("");
+  $("code").hidden = !c.ok;
+  if (!c.ok) return;
+  const n = c.waiting.length, last = c.last, bad = last && last.status === "failed";
+  $("code-h").textContent = `Code on ${c.to}`;
+  $("code-send").hidden = c.same && !c.sending;
+  $("code-send").classList.toggle("busy", c.sending);
+  $("code-send").disabled = c.sending;
+  const out = [line("div", c.sending ? last.text + "…" : c.same ? `It has your newest commit (${c.head}).` : `${n} commit${n === 1 ? "" : "s"} waiting to be sent:`)];
+  if (bad) { const d = line("div", "Last try: " + last.text, "mv-box red"); d.style.margin = "8px 0"; out.push(d); }
+  else if (last && last.status === "done") out.push(line("div", `${last.text}, ${new Date(last.at * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"})}`, "muted"));
+  if (c.uncommitted) out.push(line("div", `${c.uncommitted} edited file${c.uncommitted === 1 ? "" : "s"} here not committed yet, so not sent.`, "muted"));
+  $("code-now").replaceChildren(...out);
+  $("code-list").replaceChildren(...c.waiting.slice(0, 5).map(w => line("li", w.text.length > 110 ? w.text.slice(0, 110) + "…" : w.text)));
+  if (n > 5) $("code-list").append(line("li", `and ${n - 5} more`, "muted"));
+  $("code-auto").setAttribute("aria-checked", c.auto);
+  $("code-branch").textContent = c.auto ? ` on ${c.auto_branch}` : "";
+  codeTimer = setTimeout(codeShow, c.sending ? 2000 : 15000);
+}
+$("code-send").onclick = async () => {
+  $("code-send").disabled = true;
+  const r = await codeAsk("/send");
+  if (!r.ok) pm.toast(r.error, true);
+  codeShow();
+};
+$("code-auto").onclick = async () => {
+  const r = await codeAsk("/auto", {on: $("code-auto").getAttribute("aria-checked") !== "true"});
+  if (!r.ok) pm.toast(r.error, true);
+  codeShow();
+};
+codeShow();
 </script>
 {% endblock %}

@@ -440,14 +440,15 @@ def _project_view_data(session_db, project: Project) -> dict:
     statuses = []
     usage = _usage_24h(session_db, [p.id for p in project.processes])
     for p in project.processes:
-        status = _process_status(p)
+        place = computers.placed(p, *_here(p))
+        status = computers.status_there(project.name, p.name, place["runs_on"]) if place["runs_on"] else _process_status(p)
         statuses.append(status)
         log_bytes_24h, db_bytes_24h = usage.get(p.id, (0, 0))
         process_rows.append({
             "id": p.id, "name": p.name, "command": p.command,
             "working_dir": p.working_dir, "autostart": p.autostart,
             "live_only": bool(p.live_only), "only_platform": p.only_platform or "",
-            **computers.placed(p, *_here(p)),
+            **place,
             "status": status, "desired_state": p.desired_state,
             "run_mode": p.run_mode, "schedule_cron": p.schedule_cron,
             "db_tables": ", ".join(p.db_tables or []),

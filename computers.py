@@ -143,8 +143,18 @@ def where(project: str, process: str) -> str:
 
 def placed(p, here: bool, why: str) -> dict:
     """A process row's off_here (why it isn't on this computer) and runs_on (the one it's on instead, if known)."""
-    on = "" if here else where(p.project.name, p.name)
+    on = "" if here else where(p.project.name, p.name) or getattr(p, "moved_to", None) or ""
     return {"off_here": "" if here else f"runs on {on}" if on else why, "runs_on": on}
+
+
+def status_there(project: str, process: str, on: str) -> str:
+    """How a process that runs on another computer is doing, as that one says; amber while it can't be asked. It was red here just
+    for not running on this one, so Top Gun looked crashed after its move (12/29)."""
+    from procmon import link
+    for n in link.statuses():
+        if n["name"] == on and n["ok"]:
+            return next((p["status"] for q in n["projects"] if q["name"] == project for p in q["processes"] if p["name"] == process), "amber")
+    return "amber"
 
 
 def of(rows: list[dict]) -> str:

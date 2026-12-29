@@ -642,6 +642,12 @@ def op_live(project: str, start: list, ports: list, **_) -> dict:
             got = _act(pid, "start")
             if not got.get("ok"):
                 raise Stop(f"{name} didn't start on {machine.name()}: {got.get('error')}")
+    return {"status": _answers(project, start, ports)}
+
+
+def _answers(project: str, start: list, ports: list) -> int | None:
+    """Waits until what was started stays up and answers without an error."""
+    from procmon import app as A
     end = time.time() + START_WAIT
     status, bad = None, None
     while True:
@@ -650,7 +656,7 @@ def op_live(project: str, start: list, ports: list, **_) -> dict:
         if ports and not down:
             status = _http(f"http://127.0.0.1:{ports[0]}/")
         if not down and (not ports or (status or 0) and status < 500):
-            return {"status": status}
+            return status
         bad = (bad or time.time()) if status and status >= 500 else None
         if time.time() > end or bad and time.time() - bad > 15:         # it's up and answers with errors: waiting won't help
             raise Stop(f"{', '.join(down) or project} {'keeps stopping' if down else ('answers with an error' if bad else 'did not answer')} on {machine.name()} (its log there says why)")
@@ -675,9 +681,10 @@ _jobs: dict[str, dict] = {}
 
 
 def _do_op(op: str, args: dict) -> dict:
+    from procmon import send_update
     try:
         with _app.app_context():
-            return {"ok": True, **OPS[op](**args)}
+            return {"ok": True, **(send_update.op_code if op == "code" else OPS[op])(**args)}
     except Stop as e:
         return {"ok": False, "error": str(e)}
     except Exception as e:  # noqa: BLE001
@@ -693,7 +700,7 @@ def command(app, cmd: dict) -> dict:
     if cmd.get("do") == "poll":
         job = _jobs.get(cmd.get("job"))
         return job or {"ok": False, "state": "lost", "error": f"procmon on {machine.name()} restarted in the middle"}
-    if cmd.get("op") not in OPS:
+    if cmd.get("op") not in OPS and cmd.get("op") != "code":
         return {"ok": False, "error": "unknown op"}
     jid = cmd["job"]
     if jid in _jobs:
@@ -924,6 +931,9 @@ def plan(project: str, to: str, update: bool = False) -> dict:
         notes.append(f"its code uses things only a Mac has ({', '.join(facts['mac_only'])}), so check those parts after")
     if facts["outside_files"]:
         notes.append(f"these settings point at files outside the project, which don't travel: {', '.join(facts['outside_files'])}")
+    from procmon import send_update
+    if b.hub and (why := send_update.unsent(project)):
+        block.append(why)
     host = service = new = None
     links = {}
     if store_problem := store().ready():
@@ -1037,6 +1047,8 @@ class Move:
                 self.save(phase="address")
                 tunnels().point(s["host"], s["service"], s["tunnel"])
                 self._answers()
+            from procmon import send_update
+            send_update.moved(s["project"], b.hub, s["started"])
             self.save(status="done", phase=None, finished=time.time(), downtime=round(time.time() - s["down_at"]))
             self.step(f"Done. It runs on {b.name} now. The copy on {a.name} is stopped and kept.")
         except Exception as e:  # noqa: BLE001
@@ -1085,8 +1097,11 @@ class Move:
 
 def begin(project: str, to: str) -> dict:
     with _lock:
+        from procmon import send_update
         if any(m.get("status") == "running" for m in all_moves()):
             raise Stop("Another project is being moved right now")
+        if send_update._busy.locked():
+            raise Stop("An update is being sent right now")
         here, others = computers_for(project)
         if to not in others:
             raise Stop(f"{to} can't take it")
@@ -1109,6 +1124,8 @@ def watch(app) -> None:
     for m in all_moves():
         if m.get("status") == "running":
             Move(m).back("procmon restarted in the middle of the move")
+    from procmon import send_update
+    threading.Thread(target=send_update.watch, daemon=True, name="send-update-watch").start()
     asked = DIR / "asked"
     while True:
         for f in sorted(asked.glob("*.json")) if asked.is_dir() else []:
@@ -1192,6 +1209,8 @@ def register(app) -> None:
     for rule, fn, method in (("/api/move/options/<project>", options, "GET"), ("/api/move/check", check, "POST"),
                              ("/api/move/start", start, "POST"), ("/api/move/<mid>", show, "GET")):
         bp.add_url_rule(rule, "move_" + fn.__name__, login_required(fn), methods=[method])
+    from procmon import send_update
+    send_update.routes(bp, login_required)
     app.register_blueprint(bp)
 
 

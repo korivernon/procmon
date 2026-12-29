@@ -1,7 +1,7 @@
 """Moving a project (move.py) end to end with nothing real: two throwaway Postgres servers, this process as the hub and a second one as
 "the other computer", linked the ordinary way. A small app with a database, files and settings is moved there, moved back, and made to
 fail on purpose. Harbor and Cloudflare are stand-ins; its pieces really go through the link, encrypted.
-    cd ~/Development && python3.11 -m procmon.tests.move_check
+    cd ~/Development && python3.11 -m procmon.tests.move_check [moves | update]
 """
 import json
 import os
@@ -20,6 +20,7 @@ from pathlib import Path
 BIN = Path("/Applications/Postgres.app/Contents/Versions/16/bin")
 CODE = Path(__file__).resolve().parents[1]
 NODE = len(sys.argv) > 1 and sys.argv[1] == "node"
+PART = "" if NODE else "".join(sys.argv[1:])             # "moves" or "update": half of it, to run side by side
 T = Path(sys.argv[2]) if NODE else Path(tempfile.mkdtemp(prefix="mv", dir="/tmp")).resolve()
 
 
@@ -69,6 +70,7 @@ computers.STATE = T / "computers.json"
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
 move.PIECE = 200_000
 failures = []
+from procmon import send_update as up  # noqa: E402
 
 
 def check(label, ok, detail=""):
@@ -148,8 +150,6 @@ try:
     # ---- the project
     home = T / "hub/toy"
     (home / "data").mkdir(parents=True)
-    (home / ".git").mkdir()
-    (home / ".git/HEAD").write_text("ref")
     (home / "app.py").write_text(TOY)
     (home / "data/notes.txt").write_text("one")
     (home / "data/gone.txt").write_text("x")
@@ -158,6 +158,15 @@ try:
     password = secrets.token_hex(16)
     (home / ".env").write_text(f"# settings\nTOY_DATABASE_URL=postgresql://admin@localhost:{pg_a}/postgres\nFRIEND=http://localhost:5999/api\n"
                                f"TOY_SECRET={password}\n")
+    def git(*a):
+        subprocess.run(["git", "-C", home, "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True)
+
+    (home / ".gitignore").write_text(".env\n.venv\ndata/\nfail\n__pycache__\n")
+    (home / "old.txt").write_text("old")
+    (home / "page.txt").write_text("v1")
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("commit", "-qm", "first")
     subprocess.run([sys.executable, "-m", "venv", home / ".venv"], check=True)
     subprocess.run([home / ".venv/bin/python", "-m", "pip", "install", "-q", "--disable-pip-version-check", "psycopg2-binary"], check=True)
     with db.get_session() as s:
@@ -239,38 +248,98 @@ try:
     check("pieces: not without a token", requests.get(f"{base}/node-link/move/{m['id']}/prepare/0").status_code == 401)
     check("routes need sign-in", requests.post(f"{base}/api/move/start", json={"project": "toy", "to": "hub"}, allow_redirects=False).status_code in (302, 401))
 
+    if PART != "moves":
+        # ---- new code for it while it runs there (send_update.py)
+        far = T / "other/toy"
+        s = up.status("toy")
+        check("update: nothing waiting after a move", s["same"] and s["to"] == "other" and not s["uncommitted"], s)
+        try:
+            up.status("nothing")
+            check("update: unknown project", False)
+        except move.Stop:
+            check("update: unknown project", True)
+        (home / "app.py").write_text(TOY.replace('"extra":', '"v": 2, "extra":'))
+        (home / "sub").mkdir()
+        (home / "sub/new file.txt").write_text("Zoë")
+        (home / "old.txt").unlink()
+        check("update: edits that aren't committed stay here", up.status("toy")["same"] and up.status("toy")["uncommitted"] == 3, up.status("toy"))
+        check("moving home waits for edits here", any("aren't committed" in b for b in move.plan("toy", "hub")["block"]))
+        git("add", "-A")
+        git("commit", "-qm", "second")
+        check("moving home waits for commits that weren't sent", any("weren't sent" in b for b in move.plan("toy", "hub")["block"]))
+        envs, n = (far / ".env").read_text(), toy()["n"]
+        got = up.send("toy")
+        now = toy()
+        check("update sent: new, changed and removed files, restarted", got["status"] == "done" and now.get("v") == 2 and now["on"] == "other"
+              and (far / "sub/new file.txt").read_text() == "Zoë" and not (far / "old.txt").exists(), (got, now))
+        check("update leaves settings and data alone", (far / ".env").read_text() == envs and now["n"] == n and now["notes"] == "two")
+        good = (home / "app.py").read_text()
+        (home / "app.py").write_text("import sys; sys.exit(4)")
+        (home / "page.txt").write_text("v3")
+        git("commit", "-qam", "broken")
+        up._keep("toy", auto=True, auto_branch="main")
+        told = []
+        up._tell = lambda project, why: told.append(why)
+        up.tick()
+        check("a broken update goes back by itself", toy().get("v") == 2 and (far / "page.txt").read_text() == "v1" and up.status("toy")["failed"], up.status("toy"))
+        up.tick()
+        check("and says so once", len(told) == 1 and "previous version is back" in told[0], told)
+        (home / "app.py").write_text(good.replace('"v": 2', '"v": 4'))
+        git("commit", "-qam", "fixed")
+        (far / "page.txt").write_text("edited over there")
+        up.tick()
+        check("a file changed over there stops it, untouched", toy().get("v") == 2 and "page.txt" in told[-1] and (far / "page.txt").read_text() == "edited over there", told[-1])
+        (far / "page.txt").write_text("v1")
+        git("commit", "-q", "--allow-empty", "-m", "again")
+        up.tick()
+        check("automatic: the next commit goes out", toy().get("v") == 4 and (far / "page.txt").read_text() == "v3" and up.status("toy")["same"], up.status("toy"))
+        git("checkout", "-q", "-b", "trying")
+        (home / "page.txt").write_text("not yet")
+        git("commit", "-qam", "try")
+        up.tick()
+        check("automatic: only from its own branch", (far / "page.txt").read_text() == "v3")
+        git("checkout", "-q", "main")
+        for bad in (".env", "../x", ".git/hooks/x", "a/.venv/x"):
+            try:
+                up._safe(str(far), bad)
+                check(f"update never writes {bad}", False)
+            except move.Stop:
+                check(f"update never writes {bad}", True)
+        check("update routes need sign-in", requests.post(f"{base}/api/code/toy/send", allow_redirects=False).status_code in (302, 401))
+
     # ---- and back
     toy("/add")
     (T / "other/toy/data/notes.txt").write_text("three")
     m = go("hub")
     now = toy()
     check("moved back", m["status"] == "done" and (now["on"], now["n"], now["notes"]) == ("hub", 4, "three"), (m.get("error"), m["steps"], now))
-    check("coming back keeps .git and sets the earlier copy aside", (home / ".git/HEAD").exists() and list((T / "hub").glob("toy.before-*/app.py")))
+    check("coming back keeps .git and sets the earlier copy aside", (home / ".git/HEAD").exists() and up._git(str(home), "status", "--porcelain") == "" and list((T / "hub").glob("toy.before-*/app.py")))
     check("its web address came back", Cloud.at == "hub")
 
-    # ---- it won't start there
-    (home / "fail").write_text("")
-    move.START_WAIT = 6
-    m = go("other")
-    now = toy("/add")
-    check("a start that fails goes back by itself", m["status"] == "back" and (now["on"], now["n"]) == ("hub", 5), (m["status"], m.get("error"), m["steps"][-3:]))
-    (home / "fail").unlink()
+    if PART != "update":
+        # ---- it won't start there
+        (home / "fail").write_text("")
+        move.START_WAIT = 6
+        m = go("other")
+        now = toy("/add")
+        check("a start that fails goes back by itself", m["status"] == "back" and (now["on"], now["n"]) == ("hub", 5), (m["status"], m.get("error"), m["steps"][-3:]))
+        (home / "fail").unlink()
 
-    # ---- its address doesn't answer from there
-    Cloud.broken = True
-    answers = move.Move._answers
-    move.Move._answers = lambda self: (_ for _ in ()).throw(move.Stop("toy.example doesn't answer from other")) if move._http("https://toy.example/") == 503 else None
-    m = go("other")
-    move.Move._answers = answers
-    Cloud.broken = False
-    now = toy()
-    check("an address that doesn't answer goes back too", m["status"] == "back" and Cloud.at == "hub" and (now["on"], now["n"]) == ("hub", 5), (m["status"], m["steps"][-3:]))
+        # ---- its address doesn't answer from there
+        Cloud.broken = True
+        answers = move.Move._answers
+        move.Move._answers = lambda self: (_ for _ in ()).throw(move.Stop("toy.example doesn't answer from other")) if move._http("https://toy.example/") == 503 else None
+        m = go("other")
+        move.Move._answers = answers
+        Cloud.broken = False
+        now = toy()
+        check("an address that doesn't answer goes back too", m["status"] == "back" and Cloud.at == "hub" and (now["on"], now["n"]) == ("hub", 5), (m["status"], m["steps"][-3:]))
 
-    # ---- procmon restarts in the middle
-    s0 = {**m, "id": "12290000-cutoff", "status": "running", "phase": "switch", "steps": [], "down_at": time.time(), "ran": ["server"]}
-    move.Side("hub").ask("park", project="toy", to="other")
-    move.Move(s0).back("procmon restarted in the middle of the move")
-    check("a move cut off by a restart goes back", toy()["on"] == "hub" and move._state("12290000-cutoff")["status"] == "back")
+        # ---- procmon restarts in the middle
+        s0 = {**m, "id": "12290000-cutoff", "status": "running", "phase": "switch", "steps": [], "down_at": time.time(), "ran": ["server"]}
+        move.Side("hub").ask("park", project="toy", to="other")
+        move.Move(s0).back("procmon restarted in the middle of the move")
+        check("a move cut off by a restart goes back", toy()["on"] == "hub" and move._state("12290000-cutoff")["status"] == "back")
 
     # ---- small parts
     t = move.translate

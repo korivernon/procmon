@@ -58,6 +58,12 @@ for on, listed in ((False, []), (True, [{"name": "amtrakker", "processes": [proc
 assert c.of([{"runs_on": "VSERVER", "off_here": "x"}]) == "VSERVER" and c.of([{"off_here": "x"}]) == "" == c.of([])
 assert c.of([{"off_here": ""}, {"runs_on": "VSERVER", "off_here": "x"}, {"off_here": ""}]) == c.hub_name() + " + VSERVER"
 
+# how one that runs elsewhere is doing: as that computer says, amber while it can't be asked
+for on, name, want in ((True, "api", "green"), (True, "gone", "amber"), (False, "api", "amber")):
+    link.statuses = lambda: [{**base, "name": "VSERVER", "ok": on, "projects": one(status="green")}]
+    assert c.status_there("ahia-ai", name, "VSERVER") == want
+link.statuses = real
+
 app = Flask(__name__)
 app.secret_key = "t"
 app.add_url_rule("/login", "login", lambda: "sign in")
