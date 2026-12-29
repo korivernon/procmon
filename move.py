@@ -186,7 +186,7 @@ def _source_text(folder: str) -> str:
     out = []
     for rel, full, st in _files(folder):
         if rel.endswith((".py", ".sql")) and not rel.startswith(("tests/", "test/")) and st.st_size < 2_000_000:
-            out.append(Path(full).read_text(errors="replace"))
+            out.append(Path(full).read_text(encoding="utf-8", errors="replace"))
     return "\n".join(out)
 
 
@@ -509,7 +509,7 @@ def op_unpack(mid: str, stage: str, project: str, key: str, pieces: int, origin:
                 if mode and os.name != "nt":
                     os.chmod(to, mode)
                 if i.filename == "files/.env":
-                    Path(to).write_text(settings(Path(to).read_text(), links))
+                    Path(to).write_text(settings(Path(to).read_text(encoding="utf-8"), links), encoding="utf-8", newline="\n")
                     if os.name != "nt":
                         os.chmod(to, 0o600)
             for f in about["gone"]:
@@ -581,6 +581,8 @@ def _register(about: dict, project: str, origin: str) -> None:
         have = {r.name: r for r in p.processes}
         for r in about["processes"]:
             command, extra = translate(r["command"], about["platform"], machine.platform())
+            if machine.platform() == "windows":     # else its python reads files as cp1252: Top Gun's own page broke it, 12/29
+                extra = {"PYTHONUTF8": "1", **extra}
             row = have.get(r["name"])
             if row is None:
                 row = Process(project_id=p.id, name=r["name"], command=command, desired_state="stopped")
@@ -641,7 +643,7 @@ def op_live(project: str, start: list, ports: list, **_) -> dict:
             if not got.get("ok"):
                 raise Stop(f"{name} didn't start on {machine.name()}: {got.get('error')}")
     end = time.time() + START_WAIT
-    status = None
+    status, bad = None, None
     while True:
         with _db() as db:
             down = [r.name for r in _project(db, project).processes if r.name in start and not A._is_alive(r)]
@@ -649,8 +651,9 @@ def op_live(project: str, start: list, ports: list, **_) -> dict:
             status = _http(f"http://127.0.0.1:{ports[0]}/")
         if not down and (not ports or (status or 0) and status < 500):
             return {"status": status}
-        if time.time() > end:
-            raise Stop(f"{', '.join(down) or project} {'keeps stopping' if down else 'did not answer'} on {machine.name()} (its log there says why)")
+        bad = (bad or time.time()) if status and status >= 500 else None
+        if time.time() > end or bad and time.time() - bad > 15:         # it's up and answers with errors: waiting won't help
+            raise Stop(f"{', '.join(down) or project} {'keeps stopping' if down else ('answers with an error' if bad else 'did not answer')} on {machine.name()} (its log there says why)")
         time.sleep(1)
 
 
@@ -890,7 +893,7 @@ def computers_for(project: str) -> tuple[str, list[str]]:
     return here, [n for n in names if n != here]
 
 
-def plan(project: str, to: str) -> dict:
+def plan(project: str, to: str, update: bool = False) -> dict:
     """What would happen, changing nothing: {from, to, block, notes, facts, ...}."""
     from procmon import link
     here, others = computers_for(project)
@@ -899,7 +902,13 @@ def plan(project: str, to: str) -> dict:
     if to not in others:
         raise Stop(f"{project} is already on {to}" if to == here else f"{to} isn't linked to procmon")
     a, b = Side(here), Side(to)
-    ready(b)
+    if update:
+        ready(b)
+    for side in (a, b):
+        try:
+            side.ask("ping", wait=40)
+        except Stop as e:
+            raise Stop(f"procmon on {side.name} needs its Update first (Projects, Computers)" if "unknown" in str(e) else str(e)) from None
     facts = a.ask("facts", project=project)
     room = b.ask("room", project=project, folder=facts["folder"], ports=facts["ports"], schemas=facts["schemas"],
                  need=2 * (facts["bytes"] + facts["db_bytes"]))
@@ -946,19 +955,21 @@ def plan(project: str, to: str) -> dict:
 
 
 def ready(side: Side) -> None:
-    """The other procmon has to know how to move: an older one is updated first, the way its Update button does it."""
+    """The other procmon has to be this version: another one is updated first, the way its Update button does it."""
     from procmon import link
     if side.hub:
         return
     try:
         side.ask("ping", wait=60)
-        return
+        st = next((x for x in link.statuses() if x["name"] == side.name), {})
+        if st.get("version") == st.get("hub_version"):
+            return
     except Stop as e:
         if "unknown" not in str(e):
             raise
     got = link.send(side.name, {"type": "update"}, timeout=120)
     if not got.get("ok") and "didn't answer" not in (got.get("error") or ""):     # its answer can get lost as it restarts (12/29): asked below
-        raise Stop(f"procmon on {side.name} is too old to move projects and couldn't be updated: {got.get('error')}")
+        raise Stop(f"procmon on {side.name} is another version and couldn't be updated: {got.get('error')}")
     end = time.time() + 420
     while time.time() < end:
         time.sleep(5)
@@ -1001,7 +1012,7 @@ class Move:
         key = _read(_work(s["id"]) / "key.json").get("key")
         try:
             self.step(f"Checking {a.name} and {b.name}")
-            p = plan(s["project"], s["to"])
+            p = plan(s["project"], s["to"], update=True)
             if p["block"]:
                 raise Stop("; ".join(p["block"]))
             f = p["facts"]
