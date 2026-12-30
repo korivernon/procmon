@@ -18,6 +18,7 @@
 #   State: ~/.config/procmon/moves/standby/<project>.json. A copy on its way is in moves/spool, encrypted, and removed once it's there.
 #     python3.11 -m procmon.standby [PROJECT]            how it stands
 #     python3.11 -m procmon.standby PROJECT set COMPUTER MINUTES     asks the running procmon to set it up
+#     python3.11 -m procmon.standby PROJECT hot on|off   both computers at once (hot.py), or one again
 # ----------------------------------------------------------------------------
 
 from __future__ import annotations
@@ -277,8 +278,13 @@ def asked() -> None:
         got = move._read(f)
         f.unlink()
         try:
-            set_up(got["project"], got["to"], got["every"])
-            said = f"{got['to']} is set as the standby"
+            if "hot" in got:
+                from procmon import hot
+                (hot.turn_on if got["hot"] else hot.turn_off)(got["project"])
+                said = f"hot/hot is being turned {'on' if got['hot'] else 'off'}"
+            else:
+                set_up(got["project"], got["to"], got["every"])
+                said = f"{got['to']} is set as the standby"
         except (Stop, KeyError) as e:
             said = f"not set up: {e}"
         log.info("standby for %s: %s", got.get("project"), said)
@@ -613,6 +619,10 @@ def routes(bp, guard, answer) -> None:
 def main(argv: list[str]) -> int:
     if len(argv) == 4 and argv[1] == "set" and argv[3].isdigit():
         move._write(move.DIR / "asked-standby" / f"{time.time():.3f}.json", {"project": argv[0], "to": argv[2], "every": int(argv[3])})
+        print("asked")
+        return 0
+    if len(argv) == 3 and argv[1] == "hot" and argv[2] in ("on", "off"):
+        move._write(move.DIR / "asked-standby" / f"{time.time():.3f}.json", {"project": argv[0], "hot": argv[2] == "on"})
         print("asked")
         return 0
     for s in everyone():
