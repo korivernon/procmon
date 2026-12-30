@@ -183,10 +183,16 @@ def turn_off(project: str) -> dict:
     try:
         _busy_move()
         left = ""
+        if s.get("hot"):
+            from procmon import hot
+            if s["hot"].get("status") == "starting":
+                raise Stop("Hot/hot is being set up right now: try again in a minute")
+            if got := hot.clean(project):
+                left = f"Still to clean up in Cloudflare: {got}. "
         try:
             Side(s["to"]).ask("drop", wait=60, mid=s["lane"], project=project)
         except Stop as e:
-            left = f"Its copy is still on {s['to']}: {e}"
+            left += f"Its copy is still on {s['to']}: {e}"
         _forget(project)
         return {"left": left}
     finally:
@@ -256,6 +262,12 @@ def copy_now(project: str) -> None:
             _copy(project)
     finally:
         send_update._busy.release()
+
+
+def new_code(project: str) -> None:
+    """An update went to the main one (send_update.py): the copy gets it right away."""
+    if get(project):
+        _keep(project, tried_at=0)
 
 
 def asked() -> None:
@@ -352,8 +364,12 @@ def _page(project: str) -> str:
 
 def look() -> None:
     """Every few seconds: which ones are down, and telling an old main computer that comes back to stop."""
-    from procmon import link, send_update
+    from procmon import hot, link, send_update
     on = {s["name"] for s in link.statuses() if s["ok"]}
+    try:
+        hot.look(on | {move.hub_name()})
+    except Stop as e:
+        log.info("hot/hot: %s", e)
     for s in everyone():
         name = s["project"]
         if s.get("fence"):
@@ -391,7 +407,7 @@ class Switch(move.Move):
     """The standby takes over. A move whose copying is already done."""
 
     def run(self) -> None:
-        from procmon import send_update
+        from procmon import hot, send_update
         s = self.s
         a, b = Side(s["from"]), Side(s["to"])
         try:
@@ -405,7 +421,7 @@ class Switch(move.Move):
                 to = t.of(b.name, b.hub)
                 if not rule or not to or not to["ok"]:
                     raise Stop(f"{b.name}'s Cloudflare tunnel isn't working, so {s['host']} couldn't reach it")
-                self.save(service=rule["service"], tunnel=to)
+                self.save(service=rule["service"], tunnel=to, also=move.also(t.rules(), rule))
             try:
                 a.ask("ping", wait=25)
                 dead = False
@@ -430,6 +446,8 @@ class Switch(move.Move):
                 self.save(phase="switch", down_at=sb.get("down_since") or time.time(), dead=True)
                 self.step(f"{a.name} isn't answering, so it uses the copy from {_clock(sb['copied_at'])}")
                 _keep(s["project"], fence=a.name)
+            if (sb.get("hot") or {}).get("tunnel"):
+                b.ask("hot_off", wait=60, project=s["project"])
             self.step(f"Starting it on {b.name}")
             self.save(phase="live")
             b.ask("live", wait=move.START_WAIT + 60, project=s["project"], start=s["ran"], ports=s["ports"])
@@ -437,7 +455,7 @@ class Switch(move.Move):
             if s["host"]:
                 self.step(f"Pointing {s['host']} at {b.name}")
                 self.save(phase="address")
-                t.point(s["host"], s["service"], s["tunnel"])
+                self._point(t, s["tunnel"])
                 try:
                     self._answers()
                 except Stop as e:
@@ -449,6 +467,9 @@ class Switch(move.Move):
                 send_update.moved(s["project"], False, sb["copied_at"], True)
             if code:
                 send_update._keep(s["project"], commit=code, failed=None)
+            if (sb.get("hot") or {}).get("tunnel"):
+                self.step("Closing the connection the two shared")
+                hot.clean(s["project"])
             self._turn(a, b, dead)
             self.save(status="failed" if late else "done", error=late or None, phase=None, finished=time.time(), downtime=round(time.time() - s["down_at"]))
             self.step(f"It runs on {b.name}, but {late}" if late else f"Done. It runs on {b.name} now." + (
@@ -469,14 +490,17 @@ class Switch(move.Move):
         SPOOL.clear(old["lane"])
         links = {}                              # its settings already carry web addresses
         _keep(name, **{"from": b.name, "to": a.name}, lane=_new_lane(), ready=False, whole=False, copied_at=None, tried_at=None, error=None,
-              links=links, down_since=None, down_why=None, told=False, fence=a.name if dead else None)
+              links=links, hot={}, down_since=None, down_why=None, told=False, fence=a.name if dead else None)
 
     def back(self, why: str) -> None:
         s = self.s
+        shared = bool(s.get("phase") and (get(s["project"]).get("hot") or {}).get("tunnel"))
         if get(s["project"]):
             _keep(s["project"], whole=True)     # it may have run there for a moment
         if not s.get("dead"):
             super().back(why)
+            if shared:
+                self._unshare()
             return
         trouble = []
         try:
@@ -484,8 +508,16 @@ class Switch(move.Move):
         except Stop as e:
             trouble.append(str(e))
         _keep(s["project"], fence=None)
+        if shared:
+            self._unshare()
         self.save(status="failed", error=why, phase=None, finished=time.time())
         self.step("; ".join([f"Not switched: {why}", *trouble]) + f". {s['from']} isn't answering either, so it's still down.")
+
+
+    def _unshare(self) -> None:
+        from procmon import hot
+        hot.clean(self.s["project"])
+        self.step("Hot/hot is off. Turn it on again when both work.")
 
 
 def switch(project: str) -> dict:
@@ -510,6 +542,8 @@ def switch(project: str) -> dict:
 
 def public(s: dict) -> dict:
     out = {k: s.get(k) for k in ("project", "kind", "from", "to", "every", "ready", "copying", "copied_at", "error", "size", "down_since", "down_why", "fence")}
+    from procmon import hot
+    out["hot"] = hot.public(s.get("hot") or {})
     out["behind"] = bool(s.get("ready") and time.time() - (s.get("copied_at") or 0) > LATE * s["every"] * 60)
     return out
 
@@ -561,7 +595,17 @@ def routes(bp, guard, answer) -> None:
     def standby_switch(project):
         return answer(lambda: {"move": move._public(switch(project))})
 
-    for rule, fn, method in (("", standby_show, "GET"), ("/check", standby_check, "POST"), ("/set", standby_set, "POST"), ("/off", standby_off, "POST"),
+    def standby_hot(project):
+        def go():
+            from procmon import hot
+            want = body().get("on")
+            if want is None:
+                p = hot.check(project)
+                return {k: p[k] for k in ("from", "to", "block", "notes")}
+            return (hot.turn_on(project) or {}) if want is True else hot.turn_off(project)
+        return answer(go)
+
+    for rule, fn, method in (("/hot", standby_hot, "POST"), ("", standby_show, "GET"), ("/check", standby_check, "POST"), ("/set", standby_set, "POST"), ("/off", standby_off, "POST"),
                              ("/copy", standby_copy, "POST"), ("/switch", standby_switch, "POST")):
         bp.add_url_rule("/api/standby/<project>" + rule, fn.__name__, guard(fn), methods=[method])
 

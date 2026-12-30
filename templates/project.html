@@ -145,6 +145,11 @@
   <div class="card-h"><h2>Standby</h2><span class="chip" id="sb-chip"></span></div>
   <div id="sb-now" class="small" style="display:grid; gap:6px" aria-live="polite"></div>
   <div class="actions" style="margin-top:12px" id="sb-acts"></div>
+  <div id="hot" style="margin-top:14px; padding-top:14px; border-top:1px solid var(--border)" hidden>
+    <div class="row between"><div><b class="small">Run on both at once</b><div class="small muted" id="hot-what"></div></div>
+      <button type="button" class="switch" role="switch" id="hot-on" aria-checked="false" aria-label="Run on both at once"></button></div>
+    <div id="hot-now" class="small" style="display:grid; gap:6px; margin-top:8px" aria-live="polite"></div>
+  </div>
 </div>
 
 <div class="card" id="code" style="margin-bottom:16px" hidden>
@@ -394,7 +399,7 @@ function sbBtn(text, cls, fn) { const b = line("button", text, "sm " + cls); b.t
 async function sbShow() {
   clearTimeout(sbTimer);
   const o = await sbAsk("");
-  sbTimer = setTimeout(sbShow, o.ok && o.standby && (o.standby.copying || !o.standby.ready) ? 4000 : 15000);
+  sbTimer = setTimeout(sbShow, o.ok && o.standby && (o.standby.copying || !o.standby.ready || /ing$/.test(o.standby.hot?.status)) ? 4000 : 15000);
   $("sb").hidden = !o.ok || o.stays;
   if (!o.ok || o.stays) return;
   sbOpt = o;
@@ -422,11 +427,44 @@ async function sbShow() {
       if (confirm(`Turn standby off? The copy on ${s.to} is deleted. ${NAME} keeps running on ${s.from}.`)) await act("/off");
     }));
   }
+  hotShow(s);
+  if (s?.hot?.status === "on" && chip[1] === "green") chip = s.hot.sides.every(x => x.ok) ? ["On both", "green"] : ["One is out", "amber"];
   $("sb-chip").textContent = chip[0];
   $("sb-chip").className = "chip " + chip[1];
   $("sb-now").replaceChildren(...now);
   $("sb-acts").replaceChildren(...acts);
 }
+// ---- both at once, on one database (hot.py)
+function hotShow(s) {
+  const h = s && s.hot, on = h && h.status === "on", going = h && /ing$/.test(h.status), b = $("hot-on"), now = [];
+  $("hot").hidden = !h || !(s.ready || on || going) || !!s.fence;
+  if ($("hot").hidden) return;
+  $("hot-what").textContent = on ? "Visitors go to whichever one works." : "If one stops, visitors go to the other by themselves.";
+  b.setAttribute("aria-checked", on || h.status === "starting");
+  b.disabled = going;
+  if (h.step) now.push(line("div", h.step + "…", "muted"));
+  if (on) for (const x of h.sides) now.push(line("div", x.ok ? `${x.name}: serving` : `${x.name}: out, ${x.why}`, x.ok ? "muted" : ""));
+  if (on) now.push(line("div", `Both use ${s.from}'s database. If ${s.from} itself goes down, you still tap Switch.`, "muted"));
+  if (h.status === "failed") now.push(line("div", "Not turned on: " + h.error, ""));
+  $("hot-now").replaceChildren(...now);
+}
+$("hot-on").onclick = async () => {
+  const b = $("hot-on"), s = sbOpt.standby, on = s.hot.status === "on";
+  b.disabled = true;
+  if (on) {
+    if (confirm(`Run ${NAME} on ${s.from} only? ${s.to} stays its standby.`)) { const r = await sbAsk("/hot", {on: false}); if (!r.ok || r.left) pm.toast(r.error || r.left, true); }
+  } else {
+    pm.toast("Checking both computers…");
+    const p = await sbAsk("/hot");
+    if (!p.ok || p.block.length) pm.toast(p.error || "Not possible: " + p.block.join("; "), true);
+    else if (confirm(`Run ${NAME} on ${p.from} and ${p.to} at once?\n\nThis makes a Cloudflare tunnel both share, and a private, encrypted connection from ${p.to} to its own tables in ${p.from}'s database.`
+      + (p.notes.length ? "\n\nGood to know: " + p.notes.join("; ") + "." : ""))) {
+      const r = await sbAsk("/hot", {on: true});
+      if (!r.ok) pm.toast(r.error, true);
+    }
+  }
+  sbShow();
+};
 function sbOpen() {
   const o = sbOpt, s = o.standby;
   sbPick = null;

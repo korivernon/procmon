@@ -575,7 +575,11 @@ def op_unpack(mid: str, stage: str, project: str, key: str, pieces: int, origin:
                 _python(z, folder, about, work)
             if about["schemas"]:
                 _restore(z, about["schemas"], mid, mine, work)
+            files = any(i.startswith("files/") for i in z.namelist()) or bool(about["gone"])
         _register(about, project, origin)
+        if files:
+            from procmon import hot
+            hot.changed(project)
     finally:
         path.unlink(missing_ok=True)
     return {"folder": rel}
@@ -676,6 +680,8 @@ def _act(process_id: str, action: str) -> dict:
 def op_park(project: str, to: str, **_) -> dict:
     """Stops it here and marks it as living on the other computer. Says what was running."""
     from procmon import app as A
+    from procmon import hot
+    hot.stop_local(project)
     ran = []
     with _db() as db:
         rows = [(r.id, r.name, r.run_mode, A._is_alive(r)) for r in _project(db, project).processes]
@@ -747,6 +753,8 @@ def _http(url: str) -> int | None:
 def op_drop(mid: str, project: str, **_) -> dict:
     """Throws away the copy one move or standby put on this computer. Never one that lives here; what was set aside before it stays."""
     from procmon.models import ProcessEvent, Project, UsageSample
+    from procmon import hot
+    hot.stop_local(project)
     work = _work(mid)
     mine = _read(work / "here.json")
     if not mine:
@@ -777,7 +785,15 @@ def op_drop(mid: str, project: str, **_) -> dict:
     return {"dropped": True}
 
 
+def _hot(op: str):
+    def go(**args):
+        from procmon import hot
+        return hot.OPS[op](**args)
+    return go
+
+
 OPS = {f.__name__[3:]: f for f in (op_ping, op_facts, op_room, op_pack, op_unpack, op_park, op_live, op_drop)}
+OPS |= {op: _hot(op) for op in ("hot_facts", "hot_main", "hot_second", "hot_state", "hot_off")}
 _jobs: dict[str, dict] = {}
 
 
@@ -952,7 +968,72 @@ class Tunnels:
                 cf.put_config(r["acct"], r["tunnel"], old)
 
 
+    # ---- for hot/hot (hot.py): a tunnel of the project's own, and an address for the door to its database
+
+    def make(self, name: str) -> dict:
+        acct = next(a for a, t in self.all)
+        for a, t in self.all:
+            if t["name"] == name:                       # left by one that was cut off
+                self.drop({"acct": a, "id": t["id"]})
+        t = self.cf.call("POST", f"/accounts/{acct}/cfd_tunnel", {"name": name, "config_src": "cloudflare"})["result"]
+        token = self.cf.call("GET", f"/accounts/{acct}/cfd_tunnel/{t['id']}/token")["result"]
+        return {"acct": acct, "id": t["id"], "name": name, "ok": True, "token": token}
+
+    def connectors(self, t: dict) -> int:
+        """How many computers are in it."""
+        return len(self.cf.call("GET", f"/accounts/{t['acct']}/cfd_tunnel/{t['id']}/connections")["result"] or [])
+
+    def drop(self, t: dict) -> None:
+        at = f"/accounts/{t['acct']}/cfd_tunnel/{t['id']}"
+        for wait in (3, 5, 10, None):
+            try:
+                self.cf.call("DELETE", at + "/connections")
+                self.cf.call("DELETE", at)
+                return
+            except self.cf.CFError as e:
+                if wait is None:
+                    raise Stop(f"the tunnel couldn't be deleted ({e})") from None
+                time.sleep(wait)
+
+    def door_name(self, project: str, host: str) -> str:
+        return f"{re.sub(r'[^a-z0-9]+', '-', project.lower()).strip('-')}-door.{self.cf.zone_for(host)['name']}"
+
+    def open_door(self, host: str, port: int, to: dict) -> str:
+        cf, target = self.cf, f"{to['id']}.cfargotunnel.com"
+        zone = cf.zone_for(host)
+        found = cf.call("GET", f"/zones/{zone['id']}/dns_records", query={"name": host})["result"]
+        if any(r["type"] != "CNAME" or not r["content"].endswith(".cfargotunnel.com") for r in found):
+            raise Stop(f"{host} is already used for something else")
+        cfg = cf.get_config(to["acct"], to["id"])
+        rules = [r for r in cfg["ingress"] if r.get("hostname") != host]
+        rules.insert(len(rules) - 1, {"hostname": host, "service": f"http://localhost:{port}", "originRequest": {}})
+        cf.put_config(to["acct"], to["id"], {**cfg, "ingress": rules})
+        if found:
+            cf.call("PATCH", f"/zones/{zone['id']}/dns_records/{found[0]['id']}", {"content": target})
+        else:
+            cf.call("POST", f"/zones/{zone['id']}/dns_records", {"type": "CNAME", "name": host, "content": target, "proxied": True,
+                                                                "comment": "procmon hot/hot: private database connection"})
+        return f"wss://{host}/"
+
+    def shut_door(self, host: str) -> None:
+        cf = self.cf
+        zone = cf.zone_for(host)
+        for r in cf.call("GET", f"/zones/{zone['id']}/dns_records", query={"name": host})["result"]:
+            if r["type"] == "CNAME" and r["content"].endswith(".cfargotunnel.com"):
+                cf.call("DELETE", f"/zones/{zone['id']}/dns_records/{r['id']}")
+        for r in self.rules():
+            if r["host"] == host:
+                old = cf.get_config(r["acct"], r["tunnel"])
+                old["ingress"] = [x for x in old["ingress"] if x.get("hostname") != host]
+                cf.put_config(r["acct"], r["tunnel"], old)
+
+
 tunnels = Tunnels
+
+
+def also(rules: list, rule: dict) -> list[str]:
+    """The project's other addresses: the same app on the same tunnel (Harbor answers at drive. and photos.)."""
+    return [r["host"] for r in rules if r["tunnel"] == rule["tunnel"] and r["service"] == rule["service"] and r["host"] != rule["host"]]
 
 
 def hub_name() -> str:
@@ -1045,7 +1126,10 @@ def plan(project: str, to: str, update: bool = False, keep: bool = True) -> dict
     if b.hub and (why := send_update.unsent(project)):
         block.append(why)
     host = service = new = None
-    links = {}
+    others, links = [], {}
+    from procmon import hot
+    if keep and hot.of(project).get("status") in ("on", "starting", "stopping"):
+        block.append("it runs on two computers: turn hot/hot off first")
     if keep and (store_problem := store().ready()):
         block.append(store_problem)
     if facts["public_url"] or facts["links"]:
@@ -1057,7 +1141,7 @@ def plan(project: str, to: str, update: bool = False, keep: bool = True) -> dict
             if m and not rule:
                 block.append(f"{m[1]} isn't on one of your tunnels, so its address can't follow it")
             elif rule:
-                host, service = rule["host"], rule["service"]
+                host, service, others = rule["host"], rule["service"], also(rules, rule)
                 new = t.of(to, b.hub)
                 if not new or not new["ok"]:
                     block.append(f"{to} has no working Cloudflare tunnel, so {host} couldn't reach it")
@@ -1070,7 +1154,7 @@ def plan(project: str, to: str, update: bool = False, keep: bool = True) -> dict
     lost = [str(p) for p in facts["links"] if str(p) not in links]
     if lost:
         notes.append(f"it talks to something on {here} at port {', '.join(lost)} that has no web address, and won't reach it from {to}")
-    return {"project": project, "from": here, "to": to, "block": block, "notes": notes, "facts": facts, "host": host, "service": service,
+    return {"project": project, "from": here, "to": to, "block": block, "notes": notes, "facts": facts, "host": host, "also": others, "service": service,
             "tunnel": new, "links": links, "ran": [r["name"] for r in facts["processes"] if r["running"] and r["run_mode"] != "scheduled"]}
 
 
@@ -1146,7 +1230,7 @@ class Move:
             if p["block"]:
                 raise Stop("; ".join(p["block"]))
             f = p["facts"]
-            self.save(notes=p["notes"], host=p["host"], service=p["service"], tunnel=p["tunnel"], ports=f["ports"], ran=p["ran"])
+            self.save(notes=p["notes"], host=p["host"], also=p["also"], service=p["service"], tunnel=p["tunnel"], ports=f["ports"], ran=p["ran"])
             common = {"mid": s["id"], "project": s["project"], "key": key}
             self.step(f"Copying {f['files']} files and its database to Harbor, encrypted. It keeps running on {a.name}.")
             sent = a.ask("pack", wait=7200, stage="prepare", schemas=f["schemas"], **common)
@@ -1165,7 +1249,7 @@ class Move:
             if s["host"]:
                 self.step(f"Pointing {s['host']} at {b.name}")
                 self.save(phase="address")
-                tunnels().point(s["host"], s["service"], s["tunnel"])
+                self._point(tunnels(), s["tunnel"])
                 self._answers()
             from procmon import send_update, standby
             send_update.moved(s["project"], b.hub, s["started"], a.hub)
@@ -1178,6 +1262,11 @@ class Move:
             if not isinstance(e, Stop):
                 log.exception("move %s", s["id"])
             self.back(why)
+
+    def _point(self, t, to: dict) -> None:
+        """Every address it has, to that computer's Cloudflare tunnel."""
+        for host in [self.s["host"], *self.s.get("also", [])]:
+            t.point(host, self.s["service"], to)
 
     def _answers(self) -> None:
         end, good = time.time() + 120, 0
@@ -1210,7 +1299,7 @@ class Move:
         if phase == "address":
             def address():
                 t = tunnels()
-                t.point(s["host"], s["service"], t.of(a.name, a.hub))
+                self._point(t, t.of(a.name, a.hub))
             attempt(address)
         attempt(lambda: a.ask("live", wait=START_WAIT + 60, project=s["project"], start=s["ran"], ports=s["ports"]))
         self.save(status="failed" if trouble else "back", error=why, phase=None, finished=time.time(), downtime=round(time.time() - s["down_at"]))
@@ -1249,6 +1338,9 @@ def watch(app) -> None:
             (standby.Switch if m.get("kind") == "switch" else Move)(m).back("procmon restarted in the middle of the move")
     from procmon import send_update
     threading.Thread(target=send_update.watch, daemon=True, name="send-update-watch").start()
+    from procmon import hot
+    hot.start()
+    hot.resume()
     standby.start()
     asked = DIR / "asked"
     while True:

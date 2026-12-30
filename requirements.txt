@@ -7,3 +7,4 @@ python-dotenv
 requests
 cryptography
 anthropic
+websockets>=14

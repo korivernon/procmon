@@ -1,7 +1,8 @@
 """Moving a project (move.py) end to end with nothing real: two throwaway Postgres servers, this process as the hub and a second one as
 "the other computer", linked the ordinary way. A small app with a database, files and settings is moved there, moved back, and made to
 fail on purpose. Harbor and Cloudflare are stand-ins; its pieces really go through the link, encrypted.
-    cd ~/Development && python3.11 -m procmon.tests.move_check [moves | update | standby]
+    cd ~/Development && python3.11 -m procmon.tests.move_check [moves | update | standby | hot]
+hot (hot.py): the toy on both computers with one database, either one failing, a switch, and off again.
 standby (standby.py) uses a third computer: copies on a timer, a planned switch, a main computer that dies, and its return.
 """
 import json
@@ -47,6 +48,8 @@ if NODE:                                                # ---- the other compute
     move.PIECE, move.START_WAIT = 200_000, 6
     room = move.OPS["room"]
     move.OPS["room"] = lambda ports, **k: room(ports=[], **k)          # both "computers" are this one, so its port is taken until it stops
+    from procmon import hot
+    hot.start()
     link.link_loop(app)
     sys.exit()
 
@@ -56,6 +59,14 @@ for name, port in SERVERS:
     subprocess.run([BIN / "initdb", "-D", T / name, "-U", "admin", "-A", "trust", "--no-sync"], check=True, capture_output=True)
     subprocess.run([BIN / "pg_ctl", "-D", T / name, "-w", "-l", T / f"{name}.log", "-o", f"-p {port} -k {T} -c listen_addresses=127.0.0.1", "start"],
                    check=True, capture_output=True)
+if PART == "hot":
+    fake = T / "cloudflared"                            # its part: says it's in the tunnel for as long as it runs
+    fake.write_text(f"""#!/bin/sh
+[ -n "$TUNNEL_TOKEN" ] || exit 1
+f={T}/in-$PROCMON_MACHINE; echo "$@" > $f; trap 'rm -f $f; exit 0' TERM INT; while :; do sleep 0.2; done
+""")
+    fake.chmod(0o755)
+    os.environ.update(PROCMON_CLOUDFLARED=str(fake), PROCMON_HOT_TEST_PORT=str(free()))
 os.environ.update(env("hub", pg_a, PROCMON_BASE_URL=f"http://127.0.0.1:{hub_port}", PROCMON_HUB_URL=""))
 (T / "hub").mkdir()
 (T / "other").mkdir()
@@ -111,7 +122,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 env = dict(l.strip().split("=", 1) for l in open(".env") if "=" in l)
 if os.path.exists("fail") and os.environ["PROCMON_MACHINE"] == "other": sys.exit(3)
 SCHEMA = "toy"
-db = psycopg2.connect(env["TOY_DATABASE_URL"]); db.autocommit = True; c = db.cursor()
+db = psycopg2.connect(os.environ.get("TOY_DATABASE_URL") or env["TOY_DATABASE_URL"]); db.autocommit = True; c = db.cursor()
 c.execute("CREATE SCHEMA IF NOT EXISTS toy"); c.execute("CREATE TABLE IF NOT EXISTS toy.visits (id serial primary key, note text)")
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -121,7 +132,9 @@ class H(BaseHTTPRequestHandler):
                           "notes": open("data/notes.txt").read(), "gone": os.path.exists("data/gone.txt"), "extra": os.environ.get("EXTRA")}).encode()
         self.send_response(200); self.end_headers(); self.wfile.write(out)
     def log_message(self, *a): pass
-HTTPServer(("127.0.0.1", int(sys.argv[2])), H).serve_forever()
+port = int(sys.argv[2])
+if "hot_toy" in (os.environ.get("TOY_DATABASE_URL") or ""): port = int(os.environ["PROCMON_HOT_TEST_PORT"])
+HTTPServer(("127.0.0.1", port), H).serve_forever()
 '''
 
 
@@ -226,6 +239,10 @@ try:
     if PART == "standby":
         from procmon.tests import standby_part
         standby_part.run(sys.modules["__main__"])
+        raise Done
+    if PART == "hot":
+        from procmon.tests import hot_part
+        hot_part.run(sys.modules["__main__"])
         raise Done
 
     # ---- what would happen
@@ -408,6 +425,14 @@ finally:
     for n in (node, third):
         if n:
             n.kill()
+    if PART == "hot":
+        import psutil
+        for q in psutil.process_iter():
+            try:
+                if q.pid != os.getpid() and q.environ().get("PROCMON_CLOUDFLARED") == str(T / "cloudflared"):
+                    q.kill()
+            except Exception:  # noqa: BLE001
+                pass
     for name, _ in SERVERS:
         subprocess.run([BIN / "pg_ctl", "-D", T / name, "-m", "immediate", "stop"], capture_output=True)
     if failures:

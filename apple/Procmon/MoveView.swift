@@ -78,6 +78,16 @@ struct StandbyOptions: Decodable {
     var standby: Standby?
 }
 
+/// Both computers at once, on one database (hot.py).
+struct HotState: Decodable {
+    struct Side: Decodable { var name: String; var ok: Bool; var why: String }
+    var status: String
+    var step: String?
+    var error: String?
+    var sides: [Side]
+    var going: Bool { status == "starting" || status == "stopping" }
+}
+
 struct Standby: Decodable {
     var from: String
     var to: String
@@ -90,13 +100,16 @@ struct Standby: Decodable {
     var down_why: String?
     var fence: String?
     var behind: Bool
+    var hot: HotState?
 
     var label: (String, Color) {
         if down_since != nil { return ("Main one down", PM.red) }
         if fence != nil { return ("Waiting", PM.amber) }
         if error != nil { return ("Copy failed", PM.red) }
         if !ready { return ("Setting up", PM.accent) }
-        return behind ? ("Behind", PM.amber) : ("Ready", PM.green)
+        if behind { return ("Behind", PM.amber) }
+        guard let hot, hot.status == "on" else { return ("Ready", PM.green) }
+        return hot.sides.allSatisfy(\.ok) ? ("On both", PM.green) : ("One is out", PM.amber)
     }
     var often: String { every == 60 ? "every hour" : "every \(every) minutes" }
     var lastCopy: String? { copied_at.map { Date(timeIntervalSince1970: $0).formatted(.relative(presentation: .named)) } }
@@ -341,7 +354,8 @@ struct StandbyCard: View {
     @State private var asking: Ask?
     @State private var busy = false
     @State private var problem: String?
-    enum Ask: Identifiable { case flip, off; var id: Self { self } }
+    @State private var hotNotes: [String] = []
+    enum Ask: Identifiable { case flip, off, both, one; var id: Self { self } }
 
     var body: some View {
         Group {
@@ -350,22 +364,73 @@ struct StandbyCard: View {
         .task(id: moving) {
             while !Task.isCancelled {
                 if let n: StandbyOptions = try? await API.get("/api/standby/\(path)", timeout: 30) { o = n }
-                try? await Task.sleep(for: .seconds(o?.standby?.ready == false || o?.standby?.copying == true ? 4 : 15))
+                try? await Task.sleep(for: .seconds(o?.standby?.ready == false || o?.standby?.copying == true || o?.standby?.hot?.going == true ? 4 : 15))
             }
         }
         .sheet(isPresented: $choosing) {
             if let o { StandbySheet(project: project, path: path, o: o) { s in self.o?.standby = s } }
         }
-        .alert(item: $asking) { a in
-            let s = o?.standby
-            return a == .flip
-                ? Alert(title: Text("Switch to \(s?.to ?? "the standby")?"), message: Text(s?.down_since != nil
-                    ? "Anything saved after the last copy (\(s?.lastCopy ?? "")) stays on \(s?.from ?? "") if it can't be reached."
-                    : "The last changes are copied first. It's off for a short while."),
-                    primaryButton: .default(Text("Switch")) { Task { await send("/switch") } }, secondaryButton: .cancel())
-                : Alert(title: Text("Turn standby off?"), message: Text("The copy on \(s?.to ?? "") is deleted. \(project) keeps running on \(s?.from ?? "")."),
-                    primaryButton: .destructive(Text("Turn off")) { Task { await send("/off") } }, secondaryButton: .cancel())
+        .alert(item: $asking) { a in question(a) }
+    }
+
+    private func question(_ a: Ask) -> Alert {
+        let s = o?.standby, from = s?.from ?? "", to = s?.to ?? ""
+        switch a {
+        case .flip:
+            return Alert(title: Text("Switch to \(to)?"), message: Text(s?.down_since != nil
+                ? "Anything saved after the last copy (\(s?.lastCopy ?? "")) stays on \(from) if it can't be reached."
+                : "The last changes are copied first. It's off for a short while."),
+                primaryButton: .default(Text("Switch")) { Task { await send("/switch") } }, secondaryButton: .cancel())
+        case .off:
+            return Alert(title: Text("Turn standby off?"), message: Text("The copy on \(to) is deleted. \(project) keeps running on \(from)."),
+                primaryButton: .destructive(Text("Turn off")) { Task { await send("/off") } }, secondaryButton: .cancel())
+        case .both:
+            return Alert(title: Text("Run on both at once?"), message: Text("This makes a Cloudflare tunnel both share, and a private, encrypted connection from \(to) to its own tables in \(from)'s database."
+                + (hotNotes.isEmpty ? "" : "\n\nGood to know: " + hotNotes.joined(separator: "; ") + ".")),
+                primaryButton: .default(Text("Run on both")) { Task { await send("/hot", ["on": true]) } }, secondaryButton: .cancel())
+        case .one:
+            return Alert(title: Text("Run on \(from) only?"), message: Text("\(to) stays its standby."),
+                primaryButton: .default(Text("Use one")) { Task { await send("/hot", ["on": false]) } }, secondaryButton: .cancel())
         }
+    }
+
+    /// Both at once: the switch, and how each one is doing.
+    @ViewBuilder private func both(_ s: Standby, _ h: HotState) -> some View {
+        Divider().padding(.vertical, 2)
+        Toggle(isOn: Binding(get: { h.status == "on" || h.status == "starting" }, set: { on in
+            if on { Task { await checkBoth() } } else { asking = .one }
+        })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Run on both at once").font(.subheadline.weight(.semibold)).foregroundStyle(PM.text)
+                Text(h.status == "on" ? "Visitors go to whichever one works." : "If one stops, visitors go to the other by themselves.")
+                    .font(.caption).foregroundStyle(PM.muted)
+            }
+        }.tint(PM.green).disabled(busy || h.going)
+        if let step = h.step {
+            HStack(spacing: 8) { ProgressView().controlSize(.small); Text(step) }.font(.caption).foregroundStyle(PM.muted)
+        }
+        if h.status == "on" {
+            ForEach(h.sides, id: \.name) { x in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Circle().fill(x.ok ? PM.green : PM.red).frame(width: 7, height: 7)
+                    Text(x.ok ? "\(x.name): serving" : "\(x.name): out, \(x.why)").font(.caption).foregroundStyle(PM.text)
+                }
+            }
+            Text("Both use \(s.from)'s database. If \(s.from) itself goes down, you still tap Switch.").font(.caption).foregroundStyle(PM.muted)
+        }
+        if h.status == "failed", let e = h.error { Text("Not turned on: \(e)").font(.caption).foregroundStyle(PM.red) }
+    }
+
+    private func checkBoth() async {
+        busy = true
+        defer { busy = false }
+        struct Answer: Decodable { var block: [String]; var notes: [String] }
+        do {
+            let a = try JSONDecoder().decode(Answer.self, from: try await API.request("/api/standby/\(path)/hot", method: "POST", body: [:], timeout: 95))
+            problem = a.block.isEmpty ? nil : "Not possible: " + a.block.joined(separator: "; ")
+            hotNotes = a.notes
+            if a.block.isEmpty { asking = .both }
+        } catch { problem = (error as? APIError)?.message ?? "Can't reach procmon." }
     }
 
     @ViewBuilder func card(_ o: StandbyOptions) -> some View {
@@ -403,6 +468,7 @@ struct StandbyCard: View {
                         Spacer()
                         Button("Turn off", role: .destructive) { asking = .off }
                     }.font(.subheadline).buttonStyle(.borderless).padding(.top, 2).disabled(busy)
+                    if let h = s.hot, s.ready || h.status == "on" || h.going { both(s, h) }
                 }
             } else {
                 Text("Keep a copy on another computer, ready to take over if this one goes down.").font(.subheadline).foregroundStyle(PM.muted)
@@ -418,12 +484,12 @@ struct StandbyCard: View {
         }
     }
 
-    private func send(_ what: String) async {
+    private func send(_ what: String, _ body: [String: Any] = [:]) async {
         busy = true
         defer { busy = false }
         struct Answer: Decodable { var move: ProjectMove?; var left: String? }
         do {
-            let a = try JSONDecoder().decode(Answer.self, from: try await API.request("/api/standby/\(path)\(what)", method: "POST", body: [:], timeout: 95))
+            let a = try JSONDecoder().decode(Answer.self, from: try await API.request("/api/standby/\(path)\(what)", method: "POST", body: body, timeout: 95))
             problem = (a.left ?? "").isEmpty ? nil : a.left
             if let m = a.move { switched(m) }
             if let n: StandbyOptions = try? await API.get("/api/standby/\(path)", timeout: 30) { o = n }
@@ -527,12 +593,14 @@ struct StandbySheet: View {
 #if DEBUG
 #Preview("Standby") {
     let now = Date.now.timeIntervalSince1970
-    let list = [Standby(from: "VSERVER", to: "birkbluff", every: 15, ready: true, copied_at: now - 400, behind: false),
+    let list = [Standby(from: "VSERVER", to: "birkbluff", every: 15, ready: true, copied_at: now - 400, behind: false,
+                        hot: HotState(status: "on", sides: [.init(name: "VSERVER", ok: true, why: ""), .init(name: "birkbluff", ok: false, why: "the app doesn't answer")])),
                 Standby(from: "VSERVER", to: "birkbluff", every: 15, ready: true, copied_at: now - 700, down_since: now - 300,
-                        down_why: "VSERVER isn't checking in", behind: false)]
+                        down_why: "VSERVER isn't checking in", behind: false),
+                Standby(from: "VSERVER", to: "birkbluff", every: 15, ready: true, copied_at: now - 400, behind: false, hot: HotState(status: "off", sides: []))]
     ScrollView {
         VStack(spacing: 14) {
-            ForEach(0..<2) { i in
+            ForEach([0, 2, 1], id: \.self) { i in
                 StandbyCard(project: "topgun-towing", path: "x", moving: false) { _ in }
                     .card(StandbyOptions(from: "VSERVER", computers: ["birkbluff"], hub: "MacBook Pro", stays: false, standby: list[i]))
             }

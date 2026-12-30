@@ -265,6 +265,8 @@ def send(project: str) -> dict:
             _keep(project, failed=head, last={"at": time.time(), "status": "failed", "commit": head[:7], "text": why})
             raise Stop(why) from None
         n = got["files"]
+        from procmon import standby
+        standby.new_code(project)
         return _keep(project, commit=head, failed=None, last={
             "at": time.time(), "status": "done", "commit": head[:7],
             "text": f"{n} file{'' if n == 1 else 's'} sent to {at}" + (", restarted and answering" if got["restarted"] else "")})["last"]
