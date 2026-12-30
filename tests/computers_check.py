@@ -22,7 +22,7 @@ assert c.issues({**ok, "disk_free": 3 * GB}, [])[0]["level"] == "red"
 assert c.issues(ok, one(run_mode="scheduled"))[0]["text"] == "Last run failed: ahia-ai api"
 
 c.STATE = Path(tempfile.mkdtemp()) / "computers.json"
-c.remember("birkbluff", {"platform": "linux", "system": ok, "projects": [{"command": "--token secret"}]})
+c.remember("birkbluff", {"platform": "linux", "system": ok, "projects": [{"name": "ahia-ai", "processes": [{**proc(), "command": "--token secret"}]}]})
 assert "secret" not in c.STATE.read_text() and c._load()["birkbluff"]["system"]["cores"] == 4
 
 real = link.statuses
@@ -33,12 +33,16 @@ link.statuses = lambda: [
     {**base, "name": "old", "ok": True, "projects": one(status="green")},
     {**base, "name": "new", "ok": True, "projects": one(), "system": ok}]
 try:
-    hub, bb, never, old, new = c.everyone()
+    hub, bb, old, new = c.everyone()                    # "never" is off and runs nothing: not listed
+    web = Flask("nodes")
+    with web.test_request_context():
+        names = [n["name"] for n in nodes.hub_nodes.__wrapped__().get_json()]
 finally:
     link.statuses = real
 assert hub["hub"] and hub["online"] and hub["processes"] > 30 and hub["system"]["cpu"] >= 0
 assert not bb["online"] and bb["status"] == "offline" and bb["error"].startswith("last checked in") and bb["system"]["cores"] == 4
-assert never["error"] == "hasn't checked in yet" and old["system"] is None and old["status"] == "green"
+assert names[:3] == ["birkbluff", "old", "new"] and "never" not in names, names
+assert old["system"] is None and old["status"] == "green"
 assert new["status"] == "red" and (new["running"], new["processes"]) == (0, 1)
 
 # where a process that's off here runs: from a machine that's on, and from the last check-in of one that's off

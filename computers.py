@@ -9,6 +9,7 @@
 #               there and what needs a look. GET /api/computers (nodes.py), for the dashboard and the iPhone app.
 #   remember()  the hub keeps each machine's last figures and check-in in ~/.config/procmon/computers.json, so an
 #               offline one can say when it was last heard from after the hub restarts. No commands or logs in there.
+#   listed()    one that's off and runs nothing is left out of the lists until it's on again.
 #   where()     which linked computer runs a process that's off on this one, so pages say "Runs on VSERVER", not
 #               "another computer" (asked 12/29: "they should state the computer that it is running on").
 # ----------------------------------------------------------------------------
@@ -141,6 +142,13 @@ def where(project: str, process: str) -> str:
     return ""
 
 
+def listed(n: dict, kept: dict | None = None) -> bool:
+    """Whether a linked computer is shown: it's on, or it's off and something of the owner's runs there, so an outage isn't
+    hidden. (Asked 12/30, circling two VMs that were off: "if it's not on it shouldnt be there".)"""
+    kept = _load() if kept is None else kept
+    return bool(n["ok"] or _runs(n.get("projects")) or kept.get(n["name"], {}).get("runs"))
+
+
 def placed(p, here: bool, why: str) -> dict:
     """A process row's off_here (why it isn't on this computer) and runs_on (the one it's on instead, if known)."""
     on = "" if here else where(p.project.name, p.name) or getattr(p, "moved_to", None) or ""
@@ -176,6 +184,8 @@ def everyone() -> list[dict]:
     out = [_row(hub_name(), mine, snapshot(), hub=True, platform=machine.platform(), seen=time.time())]
     kept = _load()
     for n in link.statuses():
+        if not listed(n, kept):
+            continue
         old = kept.get(n["name"], {})
         system = n.get("system") or old.get("system") or {}
         seen = n.get("seen") or old.get("seen")

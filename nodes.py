@@ -160,9 +160,11 @@ def hub_computers():
 @bp.route("/api/nodes")
 @login_required
 def hub_nodes():
-    from procmon import link
+    from procmon import computers, link
     linked = link.statuses()
     names = [n for n in configured() if n not in {l["name"] for l in linked}]
+    kept = computers._load()
+    linked = [n for n in linked if computers.listed(n, kept)]
     if not names:
         return jsonify(linked)
     with ThreadPoolExecutor(max_workers=min(8, len(names))) as ex:
