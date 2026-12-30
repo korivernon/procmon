@@ -252,7 +252,8 @@ def op_facts(project: str, **_) -> dict:
         p = _project(db, project)
         rel = _folder(p)
         folder = os.path.join(machine.root(), rel)
-        procs = [{"name": r.name, "command": r.command, "run_mode": r.run_mode, "running": A._is_alive(r)} for r in p.processes]
+        procs = [{"name": r.name, "command": r.command, "run_mode": r.run_mode, "running": A._is_alive(r),
+                  "script": plain(folder, r.command, r.env_vars)} for r in p.processes]
         ports = _ports(p.processes)
         if any(r.moved_to for r in p.processes):
             block.append(f"it isn't running on {machine.name()}: it was moved to {next(r.moved_to for r in p.processes if r.moved_to)}")
@@ -304,7 +305,7 @@ def op_facts(project: str, **_) -> dict:
             "block": block, "notes": notes, "python": ".".join(map(str, sys.version_info[:3]))}
 
 
-def op_room(project: str, folder: str, ports: list, schemas: list, need: int, **_) -> dict:
+def op_room(project: str, folder: str, ports: list, schemas: list, need: int, programs: list = (), **_) -> dict:
     """Whether the computer it goes to can take it."""
     from procmon.models import Project
     block, notes = [], []
@@ -336,7 +337,7 @@ def op_room(project: str, folder: str, ports: list, schemas: list, need: int, **
         import cryptography  # noqa: F401
     except ImportError:
         block.append(f"procmon on {machine.name()} is missing the cryptography package")
-    return {"platform": machine.platform(), "known": known, "free": free, "block": block, "notes": notes,
+    return {"platform": machine.platform(), "known": known, "free": free, "missing": [x for x in programs if not _has_program(x)], "block": block, "notes": notes,
             "python": ".".join(map(str, sys.version_info[:3]))}
 
 
@@ -409,6 +410,9 @@ def op_pack(mid: str, stage: str, project: str, key: str, schemas: list, whole: 
         about = {"project": project, "public_url": p.public_url, "folder": rel, "platform": machine.platform(), "schemas": schemas,
                  "processes": [{k: getattr(r, k) for k in ("name", "command", "working_dir", "env_vars", "autostart", "run_mode",
                                                            "schedule_cron", "db_tables")} for r in p.processes]}
+        from procmon import app as A
+        for r, said in zip(p.processes, about["processes"]):
+            said["script"], said["wanted"] = plain(os.path.join(machine.root(), rel), r.command, r.env_vars), A._is_alive(r) or r.desired_state != "stopped"
     folder = os.path.join(machine.root(), rel)
     now, sent, looks = {}, 0, {}
     path = work / f"{stage}.zip"
@@ -467,13 +471,75 @@ def op_pack(mid: str, stage: str, project: str, key: str, schemas: list, whole: 
     return {"pieces": pieces, "bytes": size, "files": sent, "gone": len(about["gone"])}
 
 
-def translate(command: str, source: str, target: str) -> tuple[str, dict]:
+SCRIPT = re.compile(r"""^(?:(?:/bin/)?(?:sh|bash|zsh)\s+)?(\S+\.sh)\s*$""")
+
+
+def plain(folder: str, command: str, has: dict | None = None) -> dict | None:
+    """What a start script comes down to, when it only sets settings and then starts one program: {"command", "env"}. Windows can run
+    that. None for anything else (asked 12/30, Practice Automation's ollama.sh: "should be able to convert it so it can run")."""
+    m = SCRIPT.match(command.strip())
+    if not m:
+        return None
+    path = os.path.realpath(os.path.join(folder, machine.expand(m[1])))
+    if not path.startswith(os.path.realpath(folder) + os.sep):
+        return None
+    try:
+        lines = Path(path).read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    env, last = {}, None
+
+    def value(v: str) -> str | None:
+        v = re.sub(r"\s+#.*$", "", v.strip())
+        if v[:1] == "'" == v[-1:] and len(v) > 1:
+            return v[1:-1] if "'" not in v[1:-1] else None
+        if v[:1] == '"' == v[-1:] and len(v) > 1:
+            v = v[1:-1]
+        elif re.search(r"\s", v):
+            return None
+        d = re.fullmatch(r"\$\{(\w+):?-([^${}`\"]*)\}", v)
+        if d:                                           # "this unless it's set": what the process has set wins
+            return (has or {}).get(d[1]) or d[2]
+        return None if re.search(r"[$`\"\\;|&<>]", v) else v
+    for line in (x.strip() for x in lines):
+        if not line or line.startswith("#") or re.fullmatch(r"set\s+-[a-z]+(\s+pipefail)?", line):
+            continue
+        if last is not None:
+            return None                                 # something after the program: more than a start script
+        if s := re.fullmatch(r"(?:export\s+)?([A-Za-z_]\w*)=(.*)", line):
+            v = value(s[2])
+            if v is None:
+                return None
+            env[s[1]] = v
+            continue
+        last = re.sub(r"^exec\s+", "", line)
+        # "$(command -v ollama || echo /opt/homebrew/bin/ollama)" is just: ollama, wherever it is
+        last = re.sub(r"""^"?\$\(command -v ([\w.-]+)(?:\s*\|\|\s*echo\s+[\w./-]+)?\)"?""", r"\1", last)
+        if re.search(r"[$`;|&<>()\\]", last):
+            return None
+    return {"command": last, "env": env} if last else None
+
+
+def _program(command: str) -> str | None:
+    """The program a command starts, when it's one that has to be installed on the computer."""
+    first = command.split()[0].strip("\"'")
+    return None if re.search(r"[/\\{]", first) or first.startswith("python") else first
+
+
+def _has_program(name: str) -> bool:
+    home = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / name / f"{name}.exe" if os.name == "nt" else Path.home() / ".local/bin" / name
+    return bool(shutil.which(name)) or home.is_file()
+
+
+def translate(command: str, source: str, target: str, script: dict | None = None) -> tuple[str, dict]:
     """A stored command for the other kind of computer: (command, settings it carried in front). venv/bin/x is venv\\Scripts\\x.exe
     on Windows, and its shell has no NAME=value in front of a command."""
     env = {}
     win = target == "windows"
     if (source == "windows") == win:
         return command, env
+    if win and script:
+        command, env = script["command"], dict(script["env"])
     if win:
         while m := re.match(r"""([A-Za-z_]\w*)=("[^"]*"|'[^']*'|\S*)\s+""", command):
             env[m[1]] = m[2].strip("\"'")
@@ -481,8 +547,8 @@ def translate(command: str, source: str, target: str) -> tuple[str, dict]:
         command = re.sub(r"(?<!\S)(\S*?)(\.?venv)/bin/([\w.-]+)", lambda m: m[1].replace("/", "\\") + m[2] + "\\Scripts\\"
                          + ("python" if m[3].startswith("python") else m[3]) + ".exe", command)
         command = re.sub(r"\{root\}/\S*", lambda m: m[0].replace("/", "\\"), command)
-        if re.search(r"[;|&`$]|(?<!\S)(sh|bash|zsh|exec|nohup)\s", command):
-            raise Stop("its start command is a shell script line, which Windows can't run")
+        if re.search(r"[;|&`$]|(?<!\S)(sh|bash|zsh|exec|nohup)\s|\.sh\b", command):
+            raise Stop("its start script does more than set settings and start one program, so it couldn't be converted for Windows")
     else:
         command = re.sub(r"(?<!\S)(\S*?)(\.?venv)\\Scripts\\([\w.-]+?)\.exe", lambda m: m[1].replace("\\", "/") + m[2] + "/bin/" + m[3], command)
         command = re.sub(r"\{root\}\\\S*", lambda m: m[0].replace("\\", "/"), command)
@@ -652,10 +718,18 @@ def _register(about: dict, project: str, origin: str) -> None:
         p.public_url = about.get("public_url")
         have = {r.name: r for r in p.processes}
         for r in about["processes"]:
-            command, extra = translate(r["command"], about["platform"], machine.platform())
+            row = have.get(r["name"])
+            try:
+                command, extra = translate(r["command"], about["platform"], machine.platform(), r.get("script"))
+            except Stop:
+                if r.get("wanted", True):
+                    raise
+                command, extra = r["command"], {}       # stopped there too: comes along as it is
+            own = row and machine.platform() != "windows" and plain(os.path.join(machine.root(), about["folder"]), row.command, row.env_vars)
+            if own and own["command"] == command:       # back from Windows: its own start script again
+                command, r = row.command, {**r, "env_vars": {k: v for k, v in (r["env_vars"] or {}).items() if k not in own["env"]}}
             if machine.platform() == "windows":     # else its python reads files as cp1252: Top Gun's own page broke it, 12/29
                 extra = {"PYTHONUTF8": "1", **extra}
-            row = have.get(r["name"])
             if row is None:
                 row = Process(project_id=p.id, name=r["name"], command=command, desired_state="stopped")
                 db.add(row)
@@ -1111,15 +1185,22 @@ def plan(project: str, to: str, update: bool = False, keep: bool = True) -> dict
             raise Stop(f"procmon on {side.name} needs its Update first (Projects, Computers)" if "unknown" in str(e) else str(e)) from None
     facts = a.ask("facts", project=project)
     room = b.ask("room", project=project, folder=facts["folder"], ports=facts["ports"], schemas=facts["schemas"],
-                 need=2 * (facts["bytes"] + facts["db_bytes"]))
+                 need=2 * (facts["bytes"] + facts["db_bytes"]), programs=sorted({x for r in facts["processes"] if (x := _program((r.get("script") or r)["command"]))}))
     block, notes = facts["block"] + room["block"], facts["notes"] + room["notes"]
     for r in facts["processes"]:
+        needed = r["running"] or r["run_mode"] == "scheduled"
         try:
-            translate(r["command"], facts["platform"], room["platform"])
+            translate(r["command"], facts["platform"], room["platform"], r.get("script"))
+            if room["platform"] == "windows" and r.get("script"):
+                notes.append(f"{r['name']}'s start script is converted for Windows")
         except Stop as e:
-            block.append(f"{r['name']}: {e}")
-        if room["platform"] == "windows" and re.search(r"\.sh\b", r["command"]):
-            block.append(f"{r['name']} starts with a shell script, which Windows can't run")
+            (block if needed else notes).append(f"{r['name']}: {e}" + ("" if needed else ". It's stopped now, and stays stopped there"))
+        program = _program((r.get("script") or r)["command"])
+        if program in (room.get("missing") or []):
+            if needed:
+                block.append(f"{r['name']} needs {program}, which isn't installed on {to}")
+            else:
+                notes.append(f"{r['name']} is stopped now and stays stopped. To start it on {to}, install {program} there first")
     if room["platform"] != "darwin" and facts["mac_only"]:
         notes.append(f"its code uses things only a Mac has ({', '.join(facts['mac_only'])}), so check those parts after")
     if facts["outside_files"]:

@@ -108,10 +108,26 @@ def _end(who: list | None) -> None:
 
 
 def _stop_all(project: str) -> None:
-    said = move._read(_status(project))
-    for k in ("runner", "connector", "app"):            # the runner first, or it would start the others again
-        for who in (said.get(k) or []) if k == "app" else [said.get(k)]:
-            _end(who)
+    # The program first and by itself, so it takes its own parts down. Told to stop together with them, a busy one started a new
+    # connector in its last second and left it behind (seen in the test, 12/30).
+    said, kids = move._read(_status(project)), []
+    p = _alive(said.get("runner"))
+    if p:
+        try:
+            kids = [[q.pid, q.create_time()] for q in p.children(recursive=True)]
+            p.terminate()
+            p.wait(20)
+        except psutil.TimeoutExpired:
+            try:
+                kids += [[q.pid, q.create_time()] for q in p.children(recursive=True)]
+            except psutil.Error:
+                pass
+            _end(said["runner"])
+        except psutil.Error:
+            pass
+    now = move._read(_status(project))
+    for who in [*kids, said.get("connector"), now.get("connector"), *(said.get("app") or []), *(now.get("app") or [])]:
+        _end(who)
 
 
 def stop_local(project: str) -> bool:
@@ -536,6 +552,8 @@ class Runner:
                     self.say()
                     await asyncio.to_thread(self.run_app)
                 why = await self.look()
+                if stop.is_set() or not _conf(self.project).exists():
+                    break                               # told to stop meanwhile: nothing is started anymore
                 self.bad, self.good = (self.bad + 1, 0) if why else (0, self.good + 1)
                 if not why:
                     self.why = ""

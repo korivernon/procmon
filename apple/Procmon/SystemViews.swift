@@ -130,10 +130,14 @@ struct ProjectsView: View {
 
     private func loadMachines() async {
         do {
-            machines = try await API.get("/api/nodes", timeout: 30)
+            do { machines = try await API.get("/api/nodes", timeout: 30) }
+            catch {                                     // one that got lost on its way, such as when the phone just woke up
+                try await Task.sleep(for: .seconds(2))
+                machines = try await API.get("/api/nodes", timeout: 30)
+            }
             machinesError = nil
             if machine != "All", machine != Self.hub, !machines.contains(where: { $0.name == machine }) { machine = "All" }
-        } catch { if !Task.isCancelled { machinesError = "Couldn't get the other computers. Pull down to try again." } }
+        } catch { if !Task.isCancelled, machines.isEmpty { machinesError = "Couldn't get the other computers. Pull down to try again." } }
     }
 
     private func loadHere() async {
@@ -219,10 +223,7 @@ struct ProjectRow: View {
             .buttonStyle(.plain).accessibilityHint(open ? "Hides its processes" : "Shows its processes")
             if open {
                 VStack(spacing: 0) {
-                    ForEach(p.processes) { proc in
-                        Button { shown = proc } label: { ProcessRow(proc: proc).padding(.vertical, 8) }
-                            .buttonStyle(.plain).accessibilityHint("Opens this process")
-                    }
+                    // first, right under its name (asked 12/30)
                     Button { page = true } label: {
                         HStack {
                             Text("Open \(p.name)").font(.subheadline.weight(.medium)).foregroundStyle(PM.accent)
@@ -232,6 +233,11 @@ struct ProjectRow: View {
                         .frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).accessibilityHint("Opens the project")
+                    Divider().overlay(PM.card2)
+                    ForEach(p.processes) { proc in
+                        Button { shown = proc } label: { ProcessRow(proc: proc).padding(.vertical, 8) }
+                            .buttonStyle(.plain).accessibilityHint("Opens this process")
+                    }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 2)
                 .background(PM.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -488,6 +494,11 @@ struct CloudflareView: View {
 }
 
 #if DEBUG
+#Preview("Project row") {
+    let procs = #"[{"id":"1","name":"ollama","status":"red","desired_state":"stopped"},{"id":"2","name":"server","status":"green","desired_state":"running"}]"#
+    let p = try! JSONDecoder().decode(ProjectStatus.self, from: Data(#"{"id":"x","name":"practice-automation","status":"amber","processes":\#(procs)}"#.utf8))
+    ScrollView { ProjectRow(p: p).background(PM.card, in: RoundedRectangle(cornerRadius: 18)).padding(16) }.background(PM.bg).preferredColorScheme(.dark)
+}
 #Preview("Tabs") {
     let m = AppModel()
     TabView(selection: .constant(Tab.usage)) {

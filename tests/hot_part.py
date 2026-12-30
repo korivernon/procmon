@@ -186,7 +186,7 @@ def run(m) -> None:
     keep, Cloud.connectors, hot.WAIT = Cloud.connectors, lambda self, t: 1, 12
     got = turned_on()
     check("not both there: undone", got["status"] == "failed" and "Cloudflare" in got["error"] and set(Cloud.at.values()) == {"hub"} and not Cloud.doors
-          and not inside("other") and get(m.web)["on"] == "hub", got)
+          and wait_for(lambda: not inside("other"), 5) and get(m.web)["on"] == "hub", (got, Cloud.at, Cloud.doors, inside("other")))
     Cloud.connectors, hot.WAIT = keep, 240
 
     # ---- a switch ends it
