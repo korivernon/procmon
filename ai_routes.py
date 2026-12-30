@@ -131,7 +131,7 @@ def _ahia_models():
     except Exception as e:
         return {"models": [], "note": "ahïa: %s" % e}
     if not view.get("linked"):
-        return {"models": [], "note": "link ahïa on the AI page first (procmon's own AI)"}
+        return {"models": [], "note": "link ahïa on the Scoreboard first (procmon's own AI)"}
     models = [m if isinstance(m, str) else m.get("id") for m in view.get("models") or []]
     return {"models": [m for m in models if m], "note": None if view.get("auto") else
             "ahïa answers procmon only when it allows automatic work (ahïa › Connected apps)"}

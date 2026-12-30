@@ -1,4 +1,4 @@
-// The AI tab -- procmon's /ai page: the 5-hour window ring, today / this week / 30 days, Claude Code at API rates
+// The Scoreboard tab -- procmon's /ai page: the 5-hour window ring, today / this week / 30 days, Claude Code at API rates
 // against the apps' own AI calls, spend by day, the projects and models behind it, and the week in progress.
 import Charts
 import SwiftUI
@@ -14,10 +14,10 @@ struct AIView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    ScreenHeader(title: "AI", sub: model.glance.map { "Updated \(Fmt.time($0.updatedDate))" }) { showSettings = true }
+                    ScreenHeader(title: "Scoreboard", sub: model.glance.map { "Updated \(Fmt.time($0.updatedDate))" }) { showSettings = true }
                     LimitCard(onlyTripped: true)
                     if let g = model.glance {
-                        WindowCard(g: g).onTapGesture { model.tab = .claude }
+                        WindowCard(g: g).onTapGesture { model.openUsage(.claude) }
                         if let w = g.week_limit { weekLimit(w) }
                         figures(g)
                         Button { model.showWeekly = true } label: { weekCard(g) }.buttonStyle(.plain)
@@ -39,7 +39,7 @@ struct AIView: View {
     }
 
     private var apiCard: some View {
-        Button { model.usagePart = .api; model.tab = .usage } label: {
+        Button { model.openUsage(.api) } label: {
             Card {
                 HStack(spacing: 12) {
                     Image(systemName: "network").font(.title3).foregroundStyle(PM.apps)

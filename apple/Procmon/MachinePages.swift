@@ -16,6 +16,7 @@ struct MachineProjectPage: View {
                     }
                     if p.processes.isEmpty { Text("It has no processes.").font(.subheadline).foregroundStyle(PM.muted) }
                 }
+                MoveCards(project: p.name)
                 if let url = p.public_url, let u = URL(string: url) {
                     Card { Link(destination: u) { DrillRow(icon: "safari", title: "Open its site", value: u.host() ?? "") }.buttonStyle(.plain) }
                 }

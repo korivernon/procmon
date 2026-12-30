@@ -1184,7 +1184,7 @@ def register(app) -> None:
             here, others = computers_for(project)
             on = {s["name"]: s["ok"] for s in link.statuses()}
             last = next((m for m in all_moves() if m.get("project") == project), None)
-            return {"from": here, "computers": [{"name": n, "online": n == hub_name() or bool(on.get(n))} for n in others],
+            return {"from": here, "computers": [{"name": n, "online": True} for n in others if n == hub_name() or on.get(n)],
                     "stays": project in STAY, "move": _public(last) if last else None}
         return answer(go)
 

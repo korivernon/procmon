@@ -439,6 +439,7 @@ struct ProjectPage: View {
                         }
                         if d.processes.isEmpty { Text("It has no processes.").font(.subheadline).foregroundStyle(PM.muted) }
                     }
+                    MoveCards(project: name)
                     Card(title: "Last 30 days") {
                         HStack {
                             Stat(value: "\(d.crashes["30d"] ?? 0)", label: "Crashes", tint: (d.crashes["24h"] ?? 0) > 0 ? PM.amber : PM.text)

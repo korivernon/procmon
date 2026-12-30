@@ -306,9 +306,8 @@ async function mvOptions() {
   $("mv-open").hidden = o.stays || !o.computers.length;
   $("mv-from").textContent = `It runs on ${o.from} now.`;
   $("mv-to").replaceChildren(...o.computers.map(c => {
-    const l = document.createElement("label"), i = Object.assign(document.createElement("input"), {type: "radio", name: "mv-to", value: c.name, disabled: !c.online});
+    const l = document.createElement("label"), i = Object.assign(document.createElement("input"), {type: "radio", name: "mv-to", value: c.name});
     const s = line("span", c.name);
-    s.append(line("small", c.online ? "Online" : "Offline right now"));
     i.onchange = () => mvCheck(c.name);
     l.append(i, s);
     return l;

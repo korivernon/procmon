@@ -329,7 +329,7 @@ def _ahia_target():
     with ahia_models._lock:
         key = ahia_models._key(ahia_models._load())
     if not key:
-        raise RelayError("ahïa isn't linked to procmon (AI page › procmon's own AI)", 503)
+        raise RelayError("ahïa isn't linked to procmon (Scoreboard › procmon's own AI)", 503)
     return ahia_models_client.ai_url() + "/v1/chat/completions", {"Authorization": "Bearer " + key}
 
 

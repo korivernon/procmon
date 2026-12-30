@@ -1,4 +1,4 @@
-// The Claude tab -- procmon's /claude pacing page: the window in detail (pace, room left, when the limit comes), the
+// Claude in the Usage tab -- procmon's /claude pacing page: the window in detail (pace, room left, when the limit comes), the
 // advice, how the week went, recent windows, and when in the day the spending happens.
 import Charts
 import SwiftUI
@@ -9,10 +9,9 @@ struct ClaudeView: View {
     @State private var error: String?
 
     var body: some View {
-        NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    ScreenHeader(title: "Claude", sub: "Pacing the 5-hour window")
+                    UsageTop()
                     if let g = model.glance { WindowCard(g: g) }
                     if let u {
                         if let p = u.pace, p.open == true { paceCard(p) }
@@ -52,7 +51,6 @@ struct ClaudeView: View {
             .background(PM.bg)
             .refreshable { await model.refresh(); await load() }
             .task { await load() }
-        }
     }
 
     private func load() async {

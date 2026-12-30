@@ -1,4 +1,4 @@
-// procmon on the iPhone -- asked 12/20: the AI, Claude, Projects, Usage and Cloudflare pages as tabs, Home Screen
+// procmon on the iPhone -- asked 12/20: the Scoreboard, Projects, Usage (Claude, AI API, storage) and Cloudflare pages as tabs, Home Screen
 // widgets, a Live Activity with the live 5-hour window, an evening reminder to start a big overnight run, and a weekly
 // view. Reads procmon's own JSON (the same the web pages use) with a token from /api/app/sign-in kept in the Keychain.
 import LocalAuthentication
@@ -29,8 +29,8 @@ struct ProcmonApp: App {
     }
 }
 
-enum Tab: String, Hashable { case ai, claude, projects, usage, cloudflare }
-enum UsagePart: String, Hashable { case api, storage }
+enum Tab: String, Hashable { case ai, projects, usage, cloudflare }
+enum UsagePart: String, Hashable { case claude, api, storage }
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -40,7 +40,7 @@ final class AppModel: ObservableObject {
     @Published var error: String?
     @Published var tab: Tab = .ai
     @Published var showWeekly = false
-    @Published var usagePart: UsagePart = .api
+    @Published var usagePart: UsagePart = .claude
 
     @AppStorage("faceID") var faceID = true
     private var leftAt: Date?
@@ -117,14 +117,17 @@ final class AppModel: ObservableObject {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
+    /// Claude's pacing lives in Usage (asked 12/30: "Claude and and usage should be grouped together under the same tab").
+    func openUsage(_ part: UsagePart) { usagePart = part; tab = .usage }
+
     /// procmon://claude, procmon://weekly, ... from the widgets, the reminder and the Live Activity.
     func open(_ url: URL) {
         switch url.host() ?? "" {
-        case "claude", "window": tab = .claude
+        case "claude", "window": openUsage(.claude)
         case "weekly": tab = .ai; showWeekly = true
         case "projects": tab = .projects
         case "usage": tab = .usage
-        case "api": tab = .usage; usagePart = .api
+        case "api": openUsage(.api)
         case "cloudflare": tab = .cloudflare
         default: tab = .ai
         }
@@ -143,8 +146,7 @@ struct RootView: View {
                 LockView()
             } else {
                 TabView(selection: $model.tab) {
-                    AIView().tabItem { Label("AI", systemImage: "sparkles") }.tag(Tab.ai)
-                    ClaudeView().tabItem { Label("Claude", systemImage: "gauge.with.needle") }.tag(Tab.claude)
+                    AIView().tabItem { Label("Scoreboard", systemImage: "trophy") }.tag(Tab.ai)
                     ProjectsView().tabItem { Label("Projects", systemImage: "square.stack.3d.up") }.tag(Tab.projects)
                     UsageView().tabItem { Label("Usage", systemImage: "chart.bar") }.tag(Tab.usage)
                     CloudflareView().tabItem { Label("Cloudflare", systemImage: "cloud") }.tag(Tab.cloudflare)
@@ -162,13 +164,13 @@ struct RootView: View {
     }
 }
 
-/// Tapping the bedtime reminder opens the Claude tab.
+/// Tapping the bedtime reminder opens Claude in Usage.
 final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationRouter()
     weak var model: AppModel?
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        await MainActor.run { model?.tab = .claude }
+        await MainActor.run { model?.openUsage(.claude) }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions {

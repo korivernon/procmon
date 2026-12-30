@@ -1,0 +1,10 @@
+{# Claude and the apps' usage share the Usage tab (asked 12/30: "Claude and and usage should be grouped together under the same tab") #}
+<nav class="seg usage-tabs" aria-label="Usage">
+  <a href="{{ url_for('claude_dashboard') }}" class="{{ 'on' if request.endpoint == 'claude_dashboard' }}">Claude</a>
+  <a href="{{ url_for('usage_dashboard') }}" class="{{ 'on' if request.endpoint == 'usage_dashboard' }}">Apps and storage</a>
+</nav>
+<style>
+  .usage-tabs { margin: 0 0 14px; }
+  .usage-tabs a { padding: 8px 16px; border-radius: 8px; color: var(--muted); font-size: 0.86rem; text-decoration: none; }
+  .usage-tabs a.on { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.18); }
+</style>

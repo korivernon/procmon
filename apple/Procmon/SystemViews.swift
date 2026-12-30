@@ -313,6 +313,24 @@ struct ProcessRow: View {
     }
 }
 
+/// The top of every part of Usage: its name, and which part.
+struct UsageTop: View {
+    @EnvironmentObject var model: AppModel
+    private var sub: String {
+        switch model.usagePart {
+        case .claude: "Claude Code: pacing the 5-hour window"
+        case .api: "What your apps spend calling AI"
+        case .storage: "Logs and databases growing on this computer"
+        }
+    }
+    var body: some View {
+        ScreenHeader(title: "Usage", sub: sub)
+        Picker("Show", selection: $model.usagePart) {
+            Text("Claude").tag(UsagePart.claude); Text("AI API").tag(UsagePart.api); Text("Storage").tag(UsagePart.storage)
+        }.pickerStyle(.segmented)
+    }
+}
+
 struct UsageView: View {
     @EnvironmentObject var model: AppModel
     @State private var rows: [UsageRow]?
@@ -326,13 +344,14 @@ struct UsageView: View {
 
     var body: some View {
         NavigationStack {
+            if model.usagePart == .claude { ClaudeView() } else { apps }
+        }
+    }
+
+    private var apps: some View {
             ScrollView {
                 VStack(spacing: 12) {
-                    ScreenHeader(title: "Usage", sub: model.usagePart == .api ? "What your apps spend calling AI"
-                                                                              : "Logs and databases growing on this computer")
-                    Picker("Show", selection: $model.usagePart) {
-                        Text("AI API").tag(UsagePart.api); Text("Storage").tag(UsagePart.storage)
-                    }.pickerStyle(.segmented)
+                    UsageTop()
                     if model.usagePart == .api {
                         LimitCard()
                         APISection(window: $apiWindow, uses: uses, billed: billed, billedError: billedError, error: apiError) { await loadAPI() }
@@ -376,7 +395,6 @@ struct UsageView: View {
             .background(PM.bg)
             .refreshable { if model.usagePart == .api { await loadAPI() } else { await load() } }
             .task(id: "\(model.usagePart)\(apiWindow)") { if model.usagePart == .api { await loadAPI() } else { await load() } }
-        }
     }
 
     private func loadAPI() async {
@@ -468,3 +486,15 @@ struct CloudflareView: View {
         catch { self.error = (error as? APIError)?.message ?? "Can't reach procmon." }
     }
 }
+
+#if DEBUG
+#Preview("Tabs") {
+    let m = AppModel()
+    TabView(selection: .constant(Tab.usage)) {
+        AIView().tabItem { Label("Scoreboard", systemImage: "trophy") }.tag(Tab.ai)
+        ProjectsView().tabItem { Label("Projects", systemImage: "square.stack.3d.up") }.tag(Tab.projects)
+        UsageView().tabItem { Label("Usage", systemImage: "chart.bar") }.tag(Tab.usage)
+        CloudflareView().tabItem { Label("Cloudflare", systemImage: "cloud") }.tag(Tab.cloudflare)
+    }.environmentObject(m).tint(PM.accent).preferredColorScheme(.dark)
+}
+#endif

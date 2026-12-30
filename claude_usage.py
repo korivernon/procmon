@@ -444,7 +444,7 @@ def tip_for(p, ws, limit, now=None):
         on_ahia = _ahia_usable()
         if not on_ahia and not os.environ.get("ANTHROPIC_API_KEY"):
             return {"text": None, "pending": False, "by": "Haiku",
-                    "error": "Add ANTHROPIC_API_KEY to procmon/.env to get Haiku's ideas here, or choose ahïa on the AI page."}
+                    "error": "Add ANTHROPIC_API_KEY to procmon/.env to get Haiku's ideas here, or choose ahïa on the Scoreboard."}
         by = "ahïa" if on_ahia else "Haiku"
         _tips[key] = {"text": None, "pending": True, "error": None, "at": None, "cost": None, "by": by}
     threading.Thread(target=_ask_ahia if on_ahia else _ask_haiku,
