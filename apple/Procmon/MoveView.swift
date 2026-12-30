@@ -418,7 +418,7 @@ struct StandbyCard: View {
             }
             Text("Both use \(s.from)'s database. If \(s.from) itself goes down, you still tap Switch.").font(.caption).foregroundStyle(PM.muted)
         }
-        if h.status == "failed", let e = h.error { Text("Not turned on: \(e)").font(.caption).foregroundStyle(PM.red) }
+        if h.status == "failed", let e = h.error { Text("Hot/hot: \(e)").font(.caption).foregroundStyle(PM.red) }
     }
 
     private func checkBoth() async {

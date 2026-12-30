@@ -947,8 +947,10 @@ class Tunnels:
                 return {"acct": acct, "id": t["id"], "name": t["name"], "ok": t.get("status") == "healthy" and bool(t.get("remote_config"))}
         return None
 
-    def point(self, host: str, service: str, to: dict) -> None:
-        """New tunnel first, then the name, then the old tunnel, so there's always somewhere for it to go."""
+    def point(self, host: str, service: str, to: dict, keep: str | None = None) -> None:
+        """New tunnel first, then the name, then the old tunnel, so there's always somewhere for it to go. keep: a tunnel whose own rule
+        stays. Some of Cloudflare's servers go on using the old tunnel for minutes after the name changed: on 12/30 one visit in five
+        to Top Gun got a 404 that way."""
         cf = self.cf
         cfg = cf.get_config(to["acct"], to["id"])
         rules = [r for r in cfg["ingress"] if r.get("hostname") != host]
@@ -962,7 +964,7 @@ class Tunnels:
         if found[0]["content"] != target:
             cf.call("PATCH", f"/zones/{zone['id']}/dns_records/{found[0]['id']}", {"content": target})
         for r in self.rules():
-            if r["host"] == host and r["tunnel"] != to["id"]:
+            if r["host"] == host and r["tunnel"] not in (to["id"], keep):
                 old = cf.get_config(r["acct"], r["tunnel"])
                 old["ingress"] = [x for x in old["ingress"] if x.get("hostname") != host]
                 cf.put_config(r["acct"], r["tunnel"], old)

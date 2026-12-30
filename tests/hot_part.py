@@ -39,7 +39,10 @@ def run(m) -> None:
         def rules(self):
             return [{"host": h, "service": f"http://localhost:{m.web}", "tunnel": t, "name": t, "acct": "x"} for h, t in Cloud.at.items()] + [
                 {"host": "friend.example", "service": "http://localhost:5999", "tunnel": "hub", "name": "x", "acct": "x"}]
-        def point(self, host, service, to): Cloud.at[host] = to["id"]
+        kept = {}
+        def point(self, host, service, to, keep=None):
+            Cloud.kept[host] = keep
+            Cloud.at[host] = to["id"]
         def make(self, name):
             Cloud.made += 1
             return {"acct": "x", "id": name, "name": name, "ok": True, "token": "tok"}
@@ -105,6 +108,8 @@ def run(m) -> None:
     check("its files are only this user's", (T / "other-moves/hot/toy.json").stat().st_mode & 0o77 == 0)
     check("no moving it now", any("hot/hot" in x for x in move.plan("toy", "other")["block"]))
 
+    refuses("nor turning the standby off", lambda: standby.turn_off("toy"), "turn that off first")
+
     # ---- the door
     conf = json.loads((T / "other-moves/hot/toy.json").read_text())
     door = conf["door"]
@@ -167,7 +172,12 @@ def run(m) -> None:
 
     # ---- off
     n = get(m.web)["n"]
-    check("off", hot.turn_off("toy") == {"left": ""} and set(Cloud.at.values()) == {"hub"} and not Cloud.doors and Cloud.dropped == 1)
+    check("the main one's own rule stays while both run", set(Cloud.kept.values()) == {"hub"}, Cloud.kept)
+    hot.LINGER = 5
+    hot.turn_off("toy")
+    check("off: both go on serving for visitors still on their way", wait_for(lambda: "few minutes" in (hot.of("toy").get("step") or ""), 20)
+          and set(Cloud.at.values()) == {"hub"} and set(Cloud.kept.values()) == {"hot-toy"} and inside("hub") and inside("other"))
+    check("off", wait_for(lambda: not hot.of("toy"), 60) and set(Cloud.at.values()) == {"hub"} and not Cloud.doors and Cloud.dropped == 1)
     check("only the main one runs, the database user is gone", not inside("hub") and not inside("other") and real(f"http://127.0.0.1:{port2}/") is None
           and get(m.web)["n"] == n and on(m.pg_a, "SELECT 1 FROM pg_roles WHERE rolname LIKE 'hot_%'") == [])
     check("the standby is still there", standby.get("toy")["to"] == "other" and standby.get("toy")["ready"])

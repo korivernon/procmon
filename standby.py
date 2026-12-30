@@ -186,8 +186,8 @@ def turn_off(project: str) -> dict:
         left = ""
         if s.get("hot"):
             from procmon import hot
-            if s["hot"].get("status") == "starting":
-                raise Stop("Hot/hot is being set up right now: try again in a minute")
+            if s["hot"].get("status") in ("on", "starting", "stopping"):
+                raise Stop("It runs on both computers: turn that off first")
             if got := hot.clean(project):
                 left = f"Still to clean up in Cloudflare: {got}. "
         try:

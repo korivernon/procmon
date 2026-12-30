@@ -445,7 +445,7 @@ function hotShow(s) {
   if (h.step) now.push(line("div", h.step + "…", "muted"));
   if (on) for (const x of h.sides) now.push(line("div", x.ok ? `${x.name}: serving` : `${x.name}: out, ${x.why}`, x.ok ? "muted" : ""));
   if (on) now.push(line("div", `Both use ${s.from}'s database. If ${s.from} itself goes down, you still tap Switch.`, "muted"));
-  if (h.status === "failed") now.push(line("div", "Not turned on: " + h.error, ""));
+  if (h.status === "failed") now.push(line("div", "Hot/hot: " + h.error, ""));
   $("hot-now").replaceChildren(...now);
 }
 $("hot-on").onclick = async () => {

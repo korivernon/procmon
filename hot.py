@@ -598,7 +598,7 @@ def turn_on(project: str) -> None:
         raise Stop("It's already on, or on its way")
     if not send_update._busy.acquire(timeout=1):
         raise Stop("A copy or an update is being sent right now: try again in a minute")
-    _mine(project, status="starting", step="Checking both computers", error=None, started=time.time(), told=None, sides={})
+    _mine(project, status="starting", step="Checking both computers", error=None, started=time.time(), told=None, sides={}, pointed=False)
 
     def go():
         try:
@@ -607,7 +607,7 @@ def turn_on(project: str) -> None:
             why = str(e) if isinstance(e, Stop) else type(e).__name__
             if not isinstance(e, Stop):
                 log.exception("hot/hot for %s", project)
-            left = clean(project)
+            left = clean(project, linger=bool(of(project).get("pointed")))
             _mine(project, status="failed", step=None, error=why + (f". Left over: {left}" if left else ""))
         finally:
             send_update._busy.release()
@@ -651,12 +651,13 @@ def _on(project: str) -> None:
         time.sleep(3)
     _mine(project, step=f"Pointing {s['host']} at both", pointed=True)
     for h in [s["host"], *also]:
-        t.point(h, rule["service"], shared)
+        t.point(h, rule["service"], shared, keep=home["id"])        # the main one's own rule stays while both run: it's right either way
     _reaches(s["host"])
     _mine(project, status="on", step=None, since=time.time(), sides={n: {"ok": True, "why": ""} for n in said})
 
 
 WAIT = 240
+LINGER = 360                    # seconds the shared tunnel stays up after the address left it (see Tunnels.point)
 
 
 def check_again(project: str) -> dict:
@@ -681,9 +682,9 @@ def _reaches(host: str) -> None:
     raise Stop(f"{host} doesn't answer through the shared tunnel")
 
 
-def clean(project: str) -> str:
+def clean(project: str, linger: bool = False) -> str:
     """Takes everything down again: the address back to the main computer first (unless a switch already took it), then both programs,
-    the door and the tunnel. Says what couldn't be."""
+    the door and the tunnel. Says what couldn't be. linger: both go on serving until nobody is sent to the shared tunnel anymore."""
     from procmon import standby
     s, h, left = standby.get(project), of(project), []
 
@@ -701,9 +702,11 @@ def clean(project: str) -> str:
                 if r["tunnel"] == h["tunnel"]["id"] and r["host"] != h.get("door"):
                     a = Side(s["from"])
                     home = home or t.of(a.name, a.hub)
-                    t.point(r["host"], r["service"], home)
+                    t.point(r["host"], r["service"], home, keep=h["tunnel"]["id"])
             return home
-        attempt("its web address", back)
+        if attempt("its web address", back) and linger:
+            _mine(project, step="One computer again. The shared tunnel stays up a few minutes, for visitors still on their way through it")
+            time.sleep(LINGER)
     for name in {s["from"], s["to"]}:
         try:
             Side(name).ask("hot_off", wait=60, project=project)
@@ -719,18 +722,26 @@ def clean(project: str) -> str:
 
 
 def turn_off(project: str) -> dict:
-    """Back to the main computer alone, with the standby as before."""
+    """Back to the main computer alone, with the standby as before. Its page follows along."""
     from procmon import send_update
     if of(project).get("status") != "on":
         raise Stop("It isn't on")
     if not send_update._busy.acquire(timeout=1):
         raise Stop("A copy or an update is being sent right now: try again in a minute")
-    try:
-        _mine(project, status="stopping", step="Going back to one computer")
-        left = clean(project)
-        return {"left": f"Still to clean up in Cloudflare: {left}" if left else ""}
-    finally:
-        send_update._busy.release()
+    _mine(project, status="stopping", step="Going back to one computer")
+
+    def go():
+        try:
+            left = clean(project, linger=True)
+            if left:
+                _mine(project, status="failed", error=f"it's off, but still to clean up in Cloudflare: {left}")
+        except Exception:  # noqa: BLE001
+            log.exception("hot/hot off for %s", project)
+            _mine(project, status="failed", step=None, error="turning it off stopped halfway")
+        finally:
+            send_update._busy.release()
+    threading.Thread(target=go, daemon=True, name="hot-off").start()
+    return {}
 
 
 _looked: dict[str, float] = {}

@@ -107,7 +107,7 @@ class Cloud:
     def rules(self): return [{"host": "toy.example", "service": f"http://localhost:{web}", "tunnel": Cloud.at, "name": Cloud.at, "acct": "x"},
                              {"host": "friend.example", "service": "http://localhost:5999", "tunnel": Cloud.at, "name": "x", "acct": "x"}]
     def of(self, computer, hub): return {"id": "hub" if hub else computer, "name": computer, "ok": True}
-    def point(self, host, service, to): Cloud.at = to["id"]
+    def point(self, host, service, to, keep=None): Cloud.at = to["id"]
 
 
 move._store, move.tunnels = Shelf(), Cloud
