@@ -1,7 +1,8 @@
 """Moving a project (move.py) end to end with nothing real: two throwaway Postgres servers, this process as the hub and a second one as
 "the other computer", linked the ordinary way. A small app with a database, files and settings is moved there, moved back, and made to
 fail on purpose. Harbor and Cloudflare are stand-ins; its pieces really go through the link, encrypted.
-    cd ~/Development && python3.11 -m procmon.tests.move_check [moves | update]
+    cd ~/Development && python3.11 -m procmon.tests.move_check [moves | update | standby]
+standby (standby.py) uses a third computer: copies on a timer, a planned switch, a main computer that dies, and its return.
 """
 import json
 import os
@@ -20,7 +21,8 @@ from pathlib import Path
 BIN = Path("/Applications/Postgres.app/Contents/Versions/16/bin")
 CODE = Path(__file__).resolve().parents[1]
 NODE = len(sys.argv) > 1 and sys.argv[1] == "node"
-PART = "" if NODE else "".join(sys.argv[1:])             # "moves" or "update": half of it, to run side by side
+SIDE = sys.argv[5] if NODE else "hub"
+PART = "" if NODE else "".join(sys.argv[1:])             # "moves", "update" or "standby": a part of it, to run side by side
 T = Path(sys.argv[2]) if NODE else Path(tempfile.mkdtemp(prefix="mv", dir="/tmp")).resolve()
 
 
@@ -38,7 +40,7 @@ def env(side: str, pg: int, **more) -> dict:
 
 
 if NODE:                                                # ---- the other computer
-    os.environ.update(env("other", int(sys.argv[3]), PROCMON_HUB_URL=sys.argv[4], PROCMON_HUB_TOKEN=os.environ["TOKEN"]))
+    os.environ.update(env(SIDE, int(sys.argv[3]), PROCMON_HUB_URL=sys.argv[4], PROCMON_HUB_TOKEN=os.environ["TOKEN"]))
     from procmon import db, link, move
     from procmon.app import app
     db.init_db()
@@ -48,14 +50,16 @@ if NODE:                                                # ---- the other compute
     link.link_loop(app)
     sys.exit()
 
-pg_a, pg_b, web, hub_port = free(), free(), free(), free()
-for name, port in (("a", pg_a), ("b", pg_b)):
+pg_a, pg_b, pg_c, web, hub_port = free(), free(), free(), free(), free()
+SERVERS = [("a", pg_a), ("b", pg_b)] + ([("c", pg_c)] if PART == "standby" else [])
+for name, port in SERVERS:
     subprocess.run([BIN / "initdb", "-D", T / name, "-U", "admin", "-A", "trust", "--no-sync"], check=True, capture_output=True)
     subprocess.run([BIN / "pg_ctl", "-D", T / name, "-w", "-l", T / f"{name}.log", "-o", f"-p {port} -k {T} -c listen_addresses=127.0.0.1", "start"],
                    check=True, capture_output=True)
 os.environ.update(env("hub", pg_a, PROCMON_BASE_URL=f"http://127.0.0.1:{hub_port}", PROCMON_HUB_URL=""))
 (T / "hub").mkdir()
 (T / "other").mkdir()
+(T / "third").mkdir()
 
 import logging  # noqa: E402
 
@@ -134,7 +138,29 @@ def go(to, project="toy"):
     return move._state(m["id"])
 
 
-node = None
+class Done(Exception):
+    pass
+
+
+def start_node(name: str, pg: int, token: str):
+    log = open(T / f"{name}.log2", "a")
+    return subprocess.Popen([sys.executable, "-m", "procmon.tests.move_check", "node", str(T), str(pg), f"http://127.0.0.1:{hub_port}", name],
+                            env={**os.environ, "TOKEN": token}, stdout=log, stderr=log, cwd=CODE.parent)
+
+
+def wait_for(fn, secs=40):
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            if fn():
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.3)
+    return False
+
+
+node = third = None
 try:
     db.init_db()
     server = make_server("127.0.0.1", hub_port, app, threaded=True)
@@ -143,9 +169,12 @@ try:
     with db.get_session() as s:
         NodeLink.__table__.create(s.get_bind(), checkfirst=True)
         s.add(NodeLink(name="other", token_hash=link._sha(token), platform="darwin"))
-    log = open(T / "node.log", "w")
-    node = subprocess.Popen([sys.executable, "-m", "procmon.tests.move_check", "node", str(T), str(pg_b), f"http://127.0.0.1:{hub_port}"],
-                            env={**os.environ, "TOKEN": token}, stdout=log, stderr=log, cwd=CODE.parent)
+    node = start_node("other", pg_b, token)
+    if PART == "standby":
+        token3 = secrets.token_urlsafe(24)
+        with db.get_session() as s:
+            s.add(NodeLink(name="third", token_hash=link._sha(token3), platform="darwin"))
+        third = start_node("third", pg_c, token3)
 
     # ---- the project
     home = T / "hub/toy"
@@ -190,9 +219,14 @@ try:
     first = toy("/add")
     check("the toy runs on the hub", first["on"] == "hub" and first["n"] == 2, first)
     for _ in range(100):
-        if link.statuses()[0]["ok"]:
+        if all(n["ok"] for n in link.statuses()):
             break
         time.sleep(0.2)
+
+    if PART == "standby":
+        from procmon.tests import standby_part
+        standby_part.run(sys.modules["__main__"])
+        raise Done
 
     # ---- what would happen
     p = move.plan("toy", "other")
@@ -223,7 +257,7 @@ try:
     move.Side.ask = meanwhile
     m = go("other")
     move.Side.ask = ask
-    check("moved", m["status"] == "done", (m.get("error"), m["steps"], (T / "node.log").read_text()[-800:]))
+    check("moved", m["status"] == "done", (m.get("error"), m["steps"], (T / "other.log2").read_text()[-800:]))
     now = toy()
     check("runs there with its data, late changes included", (now["on"], now["n"], now["notes"], now["gone"], now["note"]) == ("other", 3, "two", False, "Zoë; 'quoted'"), now)
     check("its settings came along, its links rewritten", (now["secret"], now["friend"], now["extra"]) == (password, "https://friend.example/api", "kept"), now["friend"])
@@ -354,8 +388,10 @@ try:
             check(f"shell line refused: {cmd}", True)
     got = move.settings('export U="postgresql+psycopg2://admin:pw@127.0.0.1:5433/postgres?x=1"\nR=postgresql://a@db.example/x\n#U=http://localhost:5999\n', {"5999": "https://f"})
     check("settings: quotes, options and a far database stay", got == f'export U="postgresql+psycopg2://admin@127.0.0.1:{pg_a}/postgres?x=1"\nR=postgresql://a@db.example/x\n#U=http://localhost:5999\n', got)
+except Done:
+    pass
 finally:
-    for side, port in (("hub", pg_a), ("other", pg_b)):
+    for side, port in (("hub", pg_a), ("other", pg_b), ("third", pg_c)):
         try:
             c = psycopg2.connect(host="127.0.0.1", port=port, user="admin", dbname="postgres")
             q = c.cursor()
@@ -369,9 +405,10 @@ finally:
             c.close()
         except Exception:  # noqa: BLE001
             pass
-    if node:
-        node.kill()
-    for name in ("a", "b"):
+    for n in (node, third):
+        if n:
+            n.kill()
+    for name, _ in SERVERS:
         subprocess.run([BIN / "pg_ctl", "-D", T / name, "-m", "immediate", "stop"], capture_output=True)
     if failures:
         print("kept for a look:", T)

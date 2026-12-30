@@ -182,6 +182,25 @@ def _files(folder: str):
                 yield os.path.relpath(full, folder).replace("\\", "/"), full, st
 
 
+LITE = (".db", ".sqlite", ".sqlite3")
+LITE_SIDE = ("-wal", "-shm", "-journal")
+
+
+def _lite_copy(full: str, to: str) -> bool:
+    """A whole copy of a SQLite file that may be in use, its write-ahead log included."""
+    import sqlite3
+    try:
+        a, b = sqlite3.connect(Path(full).as_uri() + "?mode=ro", uri=True, timeout=20), sqlite3.connect(to)
+        try:
+            a.backup(b)
+        finally:
+            a.close()
+            b.close()
+        return True
+    except sqlite3.Error:
+        return False
+
+
 def _source_text(folder: str) -> str:
     out = []
     for rel, full, st in _files(folder):
@@ -251,7 +270,7 @@ def op_facts(project: str, **_) -> dict:
     lite = []
     for f, full, st in _files(folder):
         size, count = size + st.st_size, count + 1
-        if f.endswith((".db", ".sqlite", ".sqlite3")) and st.st_size:
+        if f.endswith(LITE) and st.st_size:
             lite.append(f)
     text = _source_text(folder)
     env = _env(folder)
@@ -336,13 +355,13 @@ def _open(key: bytes, mid: str, stage: str, n: int, data: bytes) -> bytes:
 
 def _piece_put(mid: str, stage: str, n: int, data: bytes) -> None:
     if not os.environ.get("PROCMON_HUB_URL"):
-        return store().put(folder_of(mid), f"{stage}-{n:03d}", data)
+        return shelf(mid).put(folder_of(mid), f"{stage}-{n:03d}", data)
     _hub("PUT", mid, stage, n, data)
 
 
 def _piece_get(mid: str, stage: str, n: int) -> bytes:
     if not os.environ.get("PROCMON_HUB_URL"):
-        return store().get(folder_of(mid), f"{stage}-{n:03d}")
+        return shelf(mid).get(folder_of(mid), f"{stage}-{n:03d}")
     return _hub("GET", mid, stage, n)
 
 
@@ -365,12 +384,25 @@ def _hub(method: str, mid: str, stage: str, n: int, data: bytes | None = None) -
     raise Stop(f"{machine.name()} couldn't {'send' if data else 'fetch'} a piece through procmon ({why})")
 
 
-def op_pack(mid: str, stage: str, project: str, key: str, schemas: list, **_) -> dict:
+def _same_dump(dump: Path) -> str:
+    """What's in a database copy, without the lines pg_dump makes up anew each time."""
+    import hashlib
+    h = hashlib.sha256()
+    with open(dump, "rb") as f:
+        for line in f:
+            if not line.startswith((b"\\restrict", b"\\unrestrict")):
+                h.update(line)
+    return h.hexdigest()
+
+
+def op_pack(mid: str, stage: str, project: str, key: str, schemas: list, whole: bool = False, unless_same: bool = False, **_) -> dict:
     """Files, settings, processes and database of the project, encrypted and sent. The "final" stage sends only the files that
-    changed since "prepare", which ones are gone, and the whole database again."""
+    changed since "prepare", which ones are gone, and the whole database again. whole: every file, and a list of them all, for when
+    the last copy may not have arrived. unless_same: nothing is sent when nothing changed since the last one (standby.py)."""
     work = _work(mid)
     work.mkdir(parents=True, exist_ok=True)
-    before = _read(work / "sent.json") if stage == "final" else {}
+    before = _read(work / "sent.json") if stage == "final" and not whole else {}
+    seen = _read(work / "seen.json") if unless_same and stage == "final" and not whole else {}
     with _db() as db:
         p = _project(db, project)
         rel = _folder(p)
@@ -378,20 +410,31 @@ def op_pack(mid: str, stage: str, project: str, key: str, schemas: list, **_) ->
                  "processes": [{k: getattr(r, k) for k in ("name", "command", "working_dir", "env_vars", "autostart", "run_mode",
                                                            "schedule_cron", "db_tables")} for r in p.processes]}
     folder = os.path.join(machine.root(), rel)
-    now, sent = {}, 0
+    now, sent, looks = {}, 0, {}
     path = work / f"{stage}.zip"
     try:
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=1, allowZip64=True) as z:
             for f, full, st in _files(folder):
+                if f.endswith(tuple(x + y for x in LITE for y in LITE_SIDE)):
+                    continue                            # inside the copy of the file it belongs to
                 now[f] = [st.st_size, st.st_mtime_ns]
+                lite = f.endswith(LITE) and st.st_size
+                if lite and os.path.exists(full + "-wal"):
+                    w = os.stat(full + "-wal")
+                    now[f] += [w.st_size, w.st_mtime_ns]
                 if before.get(f) == now[f]:
                     continue
                 try:
-                    z.write(full, "files/" + f)
+                    copy = work / "lite.tmp"
+                    copy.unlink(missing_ok=True)
+                    z.write(copy if lite and _lite_copy(full, str(copy)) else full, "files/" + f)
+                    copy.unlink(missing_ok=True)
                     sent += 1
                 except FileNotFoundError:
                     now.pop(f)
             about["gone"] = sorted(set(before) - set(now))
+            if whole:
+                about["all"] = sorted(now)
             if stage == "prepare":
                 py = _venv(folder)
                 if py:
@@ -404,9 +447,13 @@ def op_pack(mid: str, stage: str, project: str, key: str, schemas: list, **_) ->
                 dump = work / f"{stage}.sql"
                 _run([exe, "--no-owner", "--no-privileges", "-f", str(dump)] + [x for s in schemas for x in ("-n", s)] + ["-d", _db_url()],
                      "Copying its database", env=env)
+                looks["db"] = _same_dump(dump)
                 z.write(dump, "db.sql")
                 dump.unlink()
             z.writestr("project.json", json.dumps(about, default=str))
+            looks["about"] = json.dumps(about, default=str, sort_keys=True)
+        if seen and seen == looks and not sent and not about["gone"]:
+            return {"pieces": 0, "bytes": 0, "files": 0, "gone": 0, "same": True}
         pieces = 0
         with open(path, "rb") as f:
             while data := f.read(PIECE):
@@ -416,6 +463,7 @@ def op_pack(mid: str, stage: str, project: str, key: str, schemas: list, **_) ->
     finally:
         path.unlink(missing_ok=True)
     _write(work / "sent.json", now)
+    _write(work / "seen.json", looks)
     return {"pieces": pieces, "bytes": size, "files": sent, "gone": len(about["gone"])}
 
 
@@ -516,7 +564,14 @@ def op_unpack(mid: str, stage: str, project: str, key: str, pieces: int, origin:
                 to = os.path.realpath(os.path.join(folder, *f.split("/")))
                 if to.startswith(folder + os.sep) and os.path.isfile(to):
                     os.unlink(to)
-            if stage == "prepare":
+            if about.get("all") is not None:
+                for f, full, _st in list(_files(folder)):
+                    if f not in set(about["all"]):
+                        os.unlink(full)
+            for f in (i.filename[6:] for i in z.infolist() if i.filename.startswith("files/") and i.filename.endswith(LITE)):
+                for side in LITE_SIDE:                  # belongs to the file that was just replaced
+                    Path(os.path.join(folder, *f.split("/")) + side).unlink(missing_ok=True)
+            if stage == "prepare" or "files/requirements.txt" in z.namelist():
                 _python(z, folder, about, work)
             if about["schemas"]:
                 _restore(z, about["schemas"], mid, mine, work)
@@ -546,12 +601,17 @@ def _python(z, folder: str, about: dict, work: Path) -> None:
         _run(pip + want, "Installing its packages", cwd=folder, timeout=1500)
 
 
+OLD = "_procmon_old"
+
+
 def _restore(z, schemas: list, mid: str, mine: dict, work: Path) -> None:
     for s in schemas:
         if not re.fullmatch(r"[a-z_][a-z0-9_]*", s):
             raise Stop("a schema has a name that can't be used")
-        if s in mine["schemas"]:
-            _sql(f'DROP SCHEMA "{s}" CASCADE')          # the rehearsal copy this same move made
+        if s in mine["schemas"]:                        # the copy this same move made before: kept until the new one is in
+            if s in _schemas():
+                _sql(f'DROP SCHEMA IF EXISTS "{s}{OLD}" CASCADE')
+                _sql(f'ALTER SCHEMA "{s}" RENAME TO "{s}{OLD}"')
         elif s in _schemas():
             if not mine["aside"]:
                 raise Stop(f"{machine.name()}'s database already has {s}")
@@ -564,8 +624,16 @@ def _restore(z, schemas: list, mid: str, mine: dict, work: Path) -> None:
     try:
         exe, env = _pg("psql")
         _run([exe, "-w", "-q", "-X", "-v", "ON_ERROR_STOP=1", "-1", "-f", str(dump), _db_url()], "Putting its database in place", env=env)
+    except Exception:
+        for s in schemas:
+            if f"{s}{OLD}" in _schemas():
+                _sql(f'DROP SCHEMA IF EXISTS "{s}" CASCADE')
+                _sql(f'ALTER SCHEMA "{s}{OLD}" RENAME TO "{s}"')
+        raise
     finally:
         dump.unlink(missing_ok=True)
+    for s in schemas:
+        _sql(f'DROP SCHEMA IF EXISTS "{s}{OLD}" CASCADE')
 
 
 def _register(about: dict, project: str, origin: str) -> None:
@@ -676,7 +744,40 @@ def _http(url: str) -> int | None:
         return None
 
 
-OPS = {f.__name__[3:]: f for f in (op_ping, op_facts, op_room, op_pack, op_unpack, op_park, op_live)}
+def op_drop(mid: str, project: str, **_) -> dict:
+    """Throws away the copy one move or standby put on this computer. Never one that lives here; what was set aside before it stays."""
+    from procmon.models import ProcessEvent, Project, UsageSample
+    work = _work(mid)
+    mine = _read(work / "here.json")
+    if not mine:
+        return {"dropped": False}
+    with _db() as db:
+        p = db.query(Project).filter_by(name=project).one_or_none()
+        if p and any(not r.moved_to for r in p.processes):
+            raise Stop(f"{project} lives on {machine.name()} now, so its files stay")
+    root = os.path.realpath(machine.root())
+    folder = os.path.realpath(os.path.join(root, *mine["folder"].split("/")))
+    if folder.startswith(root + os.sep) and os.path.isdir(folder):
+        if os.path.exists(os.path.join(folder, ".git")):
+            raise Stop("its folder there is a git repository, so it stays")
+        shutil.rmtree(folder)
+    for s in mine["schemas"]:
+        if re.fullmatch(r"[a-z_][a-z0-9_]*", s):
+            _sql(f'DROP SCHEMA IF EXISTS "{s}" CASCADE')
+    with _db() as db:
+        p = db.query(Project).filter_by(name=project).one_or_none()
+        ids = [r.id for r in p.processes] if p else []
+        ran = ids and (db.query(ProcessEvent).filter(ProcessEvent.process_id.in_(ids)).first() or db.query(UsageSample).filter(UsageSample.process_id.in_(ids)).first())
+        if p and not ran:                       # one that ran here before keeps its history, and stays marked as living elsewhere
+            for r in list(p.processes):
+                db.delete(r)
+            db.flush()
+            db.delete(p)
+    shutil.rmtree(work, ignore_errors=True)
+    return {"dropped": True}
+
+
+OPS = {f.__name__[3:]: f for f in (op_ping, op_facts, op_room, op_pack, op_unpack, op_park, op_live, op_drop)}
 _jobs: dict[str, dict] = {}
 
 
@@ -786,7 +887,16 @@ def store():
     return _store
 
 
+def shelf(mid: str):
+    """Harbor for a move; a standby's copies, made every few minutes, only pass through the hub (standby.py)."""
+    from procmon import standby
+    return standby.SPOOL if standby.lane(mid) else store()
+
+
 def folder_of(mid: str) -> str:
+    from procmon import standby
+    if standby.lane(mid):
+        return mid
     return _read(DIR / f"{mid}.json").get("kept") or mid
 
 
@@ -900,7 +1010,7 @@ def computers_for(project: str) -> tuple[str, list[str]]:
     return here, [n for n in names if n != here]
 
 
-def plan(project: str, to: str, update: bool = False) -> dict:
+def plan(project: str, to: str, update: bool = False, keep: bool = True) -> dict:
     """What would happen, changing nothing: {from, to, block, notes, facts, ...}."""
     from procmon import link
     here, others = computers_for(project)
@@ -936,7 +1046,7 @@ def plan(project: str, to: str, update: bool = False) -> dict:
         block.append(why)
     host = service = new = None
     links = {}
-    if store_problem := store().ready():
+    if keep and (store_problem := store().ready()):
         block.append(store_problem)
     if facts["public_url"] or facts["links"]:
         try:
@@ -962,6 +1072,16 @@ def plan(project: str, to: str, update: bool = False) -> dict:
         notes.append(f"it talks to something on {here} at port {', '.join(lost)} that has no web address, and won't reach it from {to}")
     return {"project": project, "from": here, "to": to, "block": block, "notes": notes, "facts": facts, "host": host, "service": service,
             "tunnel": new, "links": links, "ran": [r["name"] for r in facts["processes"] if r["running"] and r["run_mode"] != "scheduled"]}
+
+
+def lives(project: str, at: str) -> None:
+    """The hub's own rows for a project that went from one linked computer to another say where it is now."""
+    if at == hub_name():
+        return
+    with _db() as db:
+        for r in _project(db, project).processes:
+            if r.moved_to:
+                r.moved_to = at
 
 
 def ready(side: Side) -> None:
@@ -1000,7 +1120,7 @@ def all_moves() -> list[dict]:
 
 
 def _public(m: dict) -> dict:
-    return {k: m.get(k) for k in ("id", "project", "from", "to", "status", "steps", "error", "started", "finished", "downtime", "notes", "host")}
+    return {k: m.get(k) for k in ("id", "project", "from", "to", "status", "steps", "error", "started", "finished", "downtime", "notes", "host", "kind")}
 
 
 class Move:
@@ -1047,8 +1167,10 @@ class Move:
                 self.save(phase="address")
                 tunnels().point(s["host"], s["service"], s["tunnel"])
                 self._answers()
-            from procmon import send_update
-            send_update.moved(s["project"], b.hub, s["started"])
+            from procmon import send_update, standby
+            send_update.moved(s["project"], b.hub, s["started"], a.hub)
+            lives(s["project"], b.name)
+            standby.after_move(s["project"], b.name)
             self.save(status="done", phase=None, finished=time.time(), downtime=round(time.time() - s["down_at"]))
             self.step(f"Done. It runs on {b.name} now. The copy on {a.name} is stopped and kept.")
         except Exception as e:  # noqa: BLE001
@@ -1101,7 +1223,7 @@ def begin(project: str, to: str) -> dict:
         if any(m.get("status") == "running" for m in all_moves()):
             raise Stop("Another project is being moved right now")
         if send_update._busy.locked():
-            raise Stop("An update is being sent right now")
+            raise Stop("An update or a standby copy is being sent right now: try again in a minute")
         here, others = computers_for(project)
         if to not in others:
             raise Stop(f"{to} can't take it")
@@ -1121,11 +1243,13 @@ def watch(app) -> None:
     global _app
     _app = app
     time.sleep(20)
+    from procmon import standby
     for m in all_moves():
         if m.get("status") == "running":
-            Move(m).back("procmon restarted in the middle of the move")
+            (standby.Switch if m.get("kind") == "switch" else Move)(m).back("procmon restarted in the middle of the move")
     from procmon import send_update
     threading.Thread(target=send_update.watch, daemon=True, name="send-update-watch").start()
+    standby.start()
     asked = DIR / "asked"
     while True:
         for f in sorted(asked.glob("*.json")) if asked.is_dir() else []:
@@ -1149,15 +1273,16 @@ def piece(mid, stage, n):
     name = link._linked_name()
     if not name:
         return jsonify({"error": "bad token"}), 401
-    m = _state(mid) if re.fullmatch(r"[a-z0-9-]{6,40}", mid) else {}
+    from procmon import standby
+    m = (standby.lane(mid) or _state(mid)) if re.fullmatch(r"[a-z0-9-]{6,40}", mid) else {}
     if m.get("status") != "running" or stage not in ("prepare", "final") or n > 9999 or name != (m["from"] if request.method == "PUT" else m["to"]):
         return jsonify({"error": "not part of a move"}), 403
     try:
         if request.method == "GET":
-            return Response(store().get(m["kept"], f"{stage}-{n:03d}"), mimetype="application/octet-stream")
+            return Response(shelf(mid).get(m["kept"], f"{stage}-{n:03d}"), mimetype="application/octet-stream")
         if (request.content_length or 0) > PIECE + 1024:
             return jsonify({"error": "too big"}), 413
-        store().put(m["kept"], f"{stage}-{n:03d}", request.get_data(cache=False))
+        shelf(mid).put(m["kept"], f"{stage}-{n:03d}", request.get_data(cache=False))
         return jsonify({"ok": True})
     except Stop as e:
         return jsonify({"error": str(e)}), 502
@@ -1211,6 +1336,8 @@ def register(app) -> None:
         bp.add_url_rule(rule, "move_" + fn.__name__, login_required(fn), methods=[method])
     from procmon import send_update
     send_update.routes(bp, login_required)
+    from procmon import standby
+    standby.routes(bp, login_required, answer)
     app.register_blueprint(bp)
 
 

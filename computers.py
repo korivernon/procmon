@@ -151,7 +151,7 @@ def listed(n: dict, kept: dict | None = None) -> bool:
 
 def placed(p, here: bool, why: str) -> dict:
     """A process row's off_here (why it isn't on this computer) and runs_on (the one it's on instead, if known)."""
-    on = "" if here else where(p.project.name, p.name) or getattr(p, "moved_to", None) or ""
+    on = "" if here else getattr(p, "moved_to", None) or where(p.project.name, p.name) or ""
     return {"off_here": "" if here else f"runs on {on}" if on else why, "runs_on": on}
 
 

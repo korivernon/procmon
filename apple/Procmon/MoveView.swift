@@ -69,6 +69,39 @@ struct CodeStatus: Decodable {
     var sending: Bool
 }
 
+/// GET /api/standby/<project>: the computer that can take it over (standby.py)
+struct StandbyOptions: Decodable {
+    var from: String
+    var computers: [String]
+    var hub: String
+    var stays: Bool
+    var standby: Standby?
+}
+
+struct Standby: Decodable {
+    var from: String
+    var to: String
+    var every: Int
+    var ready: Bool
+    var copying: Bool?
+    var copied_at: Double?
+    var error: String?
+    var down_since: Double?
+    var down_why: String?
+    var fence: String?
+    var behind: Bool
+
+    var label: (String, Color) {
+        if down_since != nil { return ("Main one down", PM.red) }
+        if fence != nil { return ("Waiting", PM.amber) }
+        if error != nil { return ("Copy failed", PM.red) }
+        if !ready { return ("Setting up", PM.accent) }
+        return behind ? ("Behind", PM.amber) : ("Ready", PM.green)
+    }
+    var often: String { every == 60 ? "every hour" : "every \(every) minutes" }
+    var lastCopy: String? { copied_at.map { Date(timeIntervalSince1970: $0).formatted(.relative(presentation: .named)) } }
+}
+
 /// The cards on a project's page: Move to…, the move under way, and the code on the computer it was moved to.
 struct MoveCards: View {
     var project: String
@@ -87,6 +120,7 @@ struct MoveCards: View {
                 if let m = o.move, m.recent { MoveSteps(m: m) }
                 if !o.stays, o.move?.running != true { moveCard(o) }
             }
+            StandbyCard(project: project, path: path, moving: options?.move?.running == true) { m in options?.move = m }
             if let code { codeCard(code) }
         }
         .task {
@@ -192,6 +226,23 @@ struct MoveSteps: View {
     }
 }
 
+/// A colored panel with a heading and points.
+struct MoveBox: View {
+    var head: String
+    var items: [String]
+    var color: Color
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(head).font(.headline).foregroundStyle(PM.text)
+            ForEach(items, id: \.self) { t in
+                HStack(alignment: .firstTextBaseline, spacing: 8) { Text("•"); Text(t) }.font(.subheadline).foregroundStyle(PM.text)
+            }
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
 /// Pick a computer, read what would happen, then move it.
 struct MoveSheet: View {
     var project: String
@@ -222,7 +273,7 @@ struct MoveSheet: View {
                             .accessibilityAddTraits(to == c.name ? .isSelected : [])
                         }
                     }
-                    if let problem { box(problem, [], PM.red) }
+                    if let problem { MoveBox(head: problem, items: [], color: PM.red) }
                     else if let plan { read(plan) }
                     else if let to { HStack(spacing: 8) { ProgressView(); Text("Checking \(to)…").foregroundStyle(PM.muted) }.padding(.top, 8) }
                 }
@@ -247,27 +298,16 @@ struct MoveSheet: View {
 
     @ViewBuilder fileprivate func read(_ p: MovePlan) -> some View {
         if p.block.isEmpty {
-            box("Ready to move to \(p.to)", [
-                "\(p.files.formatted()) files (\(size(p.bytes)))" + (p.schemas.isEmpty ? "" : " and its database (\(size(p.db_bytes)))")
+            MoveBox(head: "Ready to move to \(p.to)", items: [
+                "\(p.files.formatted()) files (\(Self.size(p.bytes)))" + (p.schemas.isEmpty ? "" : " and its database (\(Self.size(p.db_bytes)))")
                     + " are copied first, while it keeps running.",
                 "Then it's off for a short while as it switches over" + ((p.host ?? "").isEmpty ? "." : ", and \(p.host!) follows it."),
-                "If it doesn't work there, it goes back to \(p.from) by itself. The copy on \(p.from) is stopped and kept."], PM.green)
-        } else { box("It can't move to \(p.to) yet", p.block, PM.red) }
-        if !p.notes.isEmpty { box("Good to know", p.notes, PM.amber) }
+                "If it doesn't work there, it goes back to \(p.from) by itself. The copy on \(p.from) is stopped and kept."], color: PM.green)
+        } else { MoveBox(head: "It can't move to \(p.to) yet", items: p.block, color: PM.red) }
+        if !p.notes.isEmpty { MoveBox(head: "Good to know", items: p.notes, color: PM.amber) }
     }
 
-    private func box(_ head: String, _ items: [String], _ color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(head).font(.headline).foregroundStyle(PM.text)
-            ForEach(items, id: \.self) { t in
-                HStack(alignment: .firstTextBaseline, spacing: 8) { Text("•"); Text(t) }.font(.subheadline).foregroundStyle(PM.text)
-            }
-        }
-        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private func size(_ b: Double) -> String { b < 1e6 ? "under 1 MB" : Fmt.bytes(b) }
+    static func size(_ b: Double) -> String { b < 1e6 ? "under 1 MB" : Fmt.bytes(b) }
 
     private func check() async {
         plan = nil; problem = nil
@@ -290,7 +330,221 @@ struct MoveSheet: View {
     }
 }
 
+/// The computer that can take it over: how fresh its copy is, and the switch.
+struct StandbyCard: View {
+    var project: String
+    var path: String
+    var moving: Bool
+    var switched: (ProjectMove) -> Void
+    @State private var o: StandbyOptions?
+    @State private var choosing = false
+    @State private var asking: Ask?
+    @State private var busy = false
+    @State private var problem: String?
+    enum Ask: Identifiable { case flip, off; var id: Self { self } }
+
+    var body: some View {
+        Group {
+            if let o, !o.stays, !moving { card(o) }
+        }
+        .task(id: moving) {
+            while !Task.isCancelled {
+                if let n: StandbyOptions = try? await API.get("/api/standby/\(path)", timeout: 30) { o = n }
+                try? await Task.sleep(for: .seconds(o?.standby?.ready == false || o?.standby?.copying == true ? 4 : 15))
+            }
+        }
+        .sheet(isPresented: $choosing) {
+            if let o { StandbySheet(project: project, path: path, o: o) { s in self.o?.standby = s } }
+        }
+        .alert(item: $asking) { a in
+            let s = o?.standby
+            return a == .flip
+                ? Alert(title: Text("Switch to \(s?.to ?? "the standby")?"), message: Text(s?.down_since != nil
+                    ? "Anything saved after the last copy (\(s?.lastCopy ?? "")) stays on \(s?.from ?? "") if it can't be reached."
+                    : "The last changes are copied first. It's off for a short while."),
+                    primaryButton: .default(Text("Switch")) { Task { await send("/switch") } }, secondaryButton: .cancel())
+                : Alert(title: Text("Turn standby off?"), message: Text("The copy on \(s?.to ?? "") is deleted. \(project) keeps running on \(s?.from ?? "")."),
+                    primaryButton: .destructive(Text("Turn off")) { Task { await send("/off") } }, secondaryButton: .cancel())
+        }
+    }
+
+    @ViewBuilder func card(_ o: StandbyOptions) -> some View {
+        Card(title: "Standby") {
+            if let s = o.standby {
+                HStack(spacing: 8) {
+                    Circle().fill(s.label.1).frame(width: 9, height: 9)
+                    Text(s.label.0).font(.headline).foregroundStyle(s.label.1)
+                }
+                Text("Runs on \(s.from). \(s.to) is the standby, copied \(s.often).").font(.subheadline).foregroundStyle(PM.text)
+                if let d = s.down_since {
+                    Text("Down since \(Date(timeIntervalSince1970: d).formatted(date: .omitted, time: .shortened)): \(s.down_why ?? "").")
+                        .font(.subheadline).foregroundStyle(PM.text)
+                }
+                if let f = s.fence {
+                    Text("\(f) is off. When it's back it's told to stop its own copy, then it gets a fresh one.").font(.caption).foregroundStyle(PM.muted)
+                } else if s.copying == true {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text(s.ready ? "Copying now" : "Making the first copy") }
+                        .font(.caption).foregroundStyle(PM.muted)
+                }
+                if let l = s.lastCopy { Text("Last copy: \(l)").font(.caption).foregroundStyle(PM.muted) }
+                if let e = s.error { Text("Last try: \(e)").font(.caption).foregroundStyle(PM.red) }
+                if s.ready {
+                    let flip = Button { asking = .flip } label: { Text("Switch to \(s.to)").frame(maxWidth: .infinity).padding(.vertical, 3) }.disabled(busy)
+                    if s.down_since != nil { flip.buttonStyle(.borderedProminent).tint(PM.red) }
+                    else { flip.buttonStyle(.bordered).tint(PM.accent) }
+                }
+                if s.fence == nil {
+                    HStack {
+                        if s.down_since == nil {
+                            Button("Copy now") { Task { await send("/copy") } }
+                            Spacer()
+                        }
+                        Button("Change") { choosing = true }
+                        Spacer()
+                        Button("Turn off", role: .destructive) { asking = .off }
+                    }.font(.subheadline).buttonStyle(.borderless).padding(.top, 2).disabled(busy)
+                }
+            } else {
+                Text("Keep a copy on another computer, ready to take over if this one goes down.").font(.subheadline).foregroundStyle(PM.muted)
+                if o.computers.isEmpty {
+                    Text("None of your other computers is on right now.").font(.caption).foregroundStyle(PM.muted)
+                } else {
+                    Button { choosing = true } label: {
+                        DrillRow(icon: "externaldrive.badge.checkmark", title: "Choose a standby", value: o.computers.joined(separator: ", "))
+                    }.buttonStyle(.plain)
+                }
+            }
+            if let problem { Text(problem).font(.caption).foregroundStyle(PM.red) }
+        }
+    }
+
+    private func send(_ what: String) async {
+        busy = true
+        defer { busy = false }
+        struct Answer: Decodable { var move: ProjectMove?; var left: String? }
+        do {
+            let a = try JSONDecoder().decode(Answer.self, from: try await API.request("/api/standby/\(path)\(what)", method: "POST", body: [:], timeout: 95))
+            problem = (a.left ?? "").isEmpty ? nil : a.left
+            if let m = a.move { switched(m) }
+            if let n: StandbyOptions = try? await API.get("/api/standby/\(path)", timeout: 30) { o = n }
+        } catch { problem = (error as? APIError)?.message ?? "Can't reach procmon." }
+    }
+}
+
+/// Pick the standby and how often it's copied.
+struct StandbySheet: View {
+    var project: String
+    var path: String
+    var o: StandbyOptions
+    var set: (Standby) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var to: String?
+    @State private var every = 15
+    @State private var plan: MovePlan?
+    @State private var problem: String?
+    @State private var saving = false
+    private var same: Bool { to != nil && to == o.standby?.to }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    Card(title: "Standby computer", trailing: "Runs on \(o.from)") {
+                        ForEach(o.computers, id: \.self) { c in
+                            Button { to = c } label: {
+                                HStack {
+                                    Image(systemName: to == c ? "checkmark.circle.fill" : "circle").foregroundStyle(to == c ? PM.accent : PM.faint)
+                                    Text(c).foregroundStyle(PM.text)
+                                    Spacer()
+                                    if c == o.standby?.to { Text("Now").font(.caption).foregroundStyle(PM.muted) }
+                                }.font(.body).padding(.vertical, 4).contentShape(Rectangle())
+                            }.buttonStyle(.plain).disabled(saving).accessibilityAddTraits(to == c ? .isSelected : [])
+                        }
+                        if o.from != o.hub {
+                            Text("\(o.hub) isn't offered: its folder is where the code is edited.").font(.caption).foregroundStyle(PM.muted)
+                        }
+                    }
+                    Card(title: "Copy it") {
+                        Picker("Copy it", selection: $every) { Text("5 min").tag(5); Text("15 min").tag(15); Text("Every hour").tag(60) }.pickerStyle(.segmented)
+                    }
+                    if let problem { MoveBox(head: problem, items: [], color: PM.red) }
+                    else if let plan { read(plan) }
+                    else if let to, !same { HStack(spacing: 8) { ProgressView(); Text("Checking \(to)…").foregroundStyle(PM.muted) }.padding(.top, 8) }
+                }
+                .padding(16).frame(maxWidth: 720).frame(maxWidth: .infinity)
+            }
+            .background(PM.bg)
+            .navigationTitle("Standby").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) } }
+            .safeAreaInset(edge: .bottom) {
+                Button { Task { await save() } } label: {
+                    Text(saving ? "Setting it up…" : to == nil ? "Pick a computer" : same ? "Save" : "Set it up").frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent).tint(PM.accent)
+                .disabled(saving || !same && (problem != nil || plan == nil || plan?.block.isEmpty == false))
+                .padding(16).background(PM.bg)
+            }
+        }
+        .preferredColorScheme(.dark).interactiveDismissDisabled(saving)
+        .onAppear { to = o.standby?.to; every = o.standby?.every ?? 15 }
+        .task(id: to) { await check() }
+    }
+
+    @ViewBuilder private func read(_ p: MovePlan) -> some View {
+        if p.block.isEmpty {
+            MoveBox(head: "\(p.to) can take over", items: [
+                "\(p.files.formatted()) files (\(MoveSheet.size(p.bytes)))" + (p.schemas.isEmpty ? "" : " and its database (\(MoveSheet.size(p.db_bytes)))")
+                    + " are copied there. After that, only what changed.",
+                "You get a text and an email if it goes down. Nothing switches until you say so.",
+                "Whatever was saved after the last copy can be missing if the main one dies."]
+                + (o.standby.map { ["The copy on \($0.to) is deleted."] } ?? []), color: PM.green)
+        } else { MoveBox(head: "\(p.to) can't be its standby yet", items: p.block, color: PM.red) }
+        if !p.notes.isEmpty { MoveBox(head: "Good to know", items: p.notes, color: PM.amber) }
+    }
+
+    private func check() async {
+        plan = nil; problem = nil
+        guard let to, !same else { return }
+        do {
+            let d = try await API.request("/api/standby/\(path)/check", method: "POST", body: ["to": to], timeout: 95)
+            let p = try JSONDecoder().decode(MovePlan.self, from: d)
+            if !Task.isCancelled { plan = p }
+        } catch { if !Task.isCancelled { problem = (error as? APIError)?.message ?? "Can't reach procmon." } }
+    }
+
+    private func save() async {
+        guard let to else { return }
+        saving = true
+        struct Answer: Decodable { var standby: Standby }
+        do {
+            let d = try await API.request("/api/standby/\(path)/set", method: "POST", body: ["to": to, "every": every], timeout: 95)
+            set(try JSONDecoder().decode(Answer.self, from: d).standby)
+            dismiss()
+        } catch { problem = (error as? APIError)?.message ?? "Can't reach procmon."; saving = false }
+    }
+}
+
 #if DEBUG
+#Preview("Standby") {
+    let now = Date.now.timeIntervalSince1970
+    let list = [Standby(from: "VSERVER", to: "birkbluff", every: 15, ready: true, copied_at: now - 400, behind: false),
+                Standby(from: "VSERVER", to: "birkbluff", every: 15, ready: true, copied_at: now - 700, down_since: now - 300,
+                        down_why: "VSERVER isn't checking in", behind: false)]
+    ScrollView {
+        VStack(spacing: 14) {
+            ForEach(0..<2) { i in
+                StandbyCard(project: "topgun-towing", path: "x", moving: false) { _ in }
+                    .card(StandbyOptions(from: "VSERVER", computers: ["birkbluff"], hub: "MacBook Pro", stays: false, standby: list[i]))
+            }
+            StandbyCard(project: "topgun-towing", path: "x", moving: false) { _ in }
+                .card(StandbyOptions(from: "VSERVER", computers: ["birkbluff", "MacBook Air"], hub: "MacBook Pro", stays: false))
+        }.padding(16)
+    }.background(PM.bg).preferredColorScheme(.dark)
+}
+#Preview("Choose a standby") {
+    StandbySheet(project: "topgun-towing", path: "x", o: StandbyOptions(from: "VSERVER", computers: ["birkbluff", "MacBook Air"], hub: "MacBook Pro",
+                 stays: false, standby: Standby(from: "VSERVER", to: "birkbluff", every: 15, ready: true, behind: false))) { _ in }
+}
 #Preview("Move steps") {
     let now = Date.now.timeIntervalSince1970
     ScrollView {

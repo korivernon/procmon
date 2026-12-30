@@ -186,8 +186,10 @@ def _base(project: str, folder: str) -> str:
     return got
 
 
-def moved(project: str, to_hub: bool, started: float) -> None:
-    """After a move: what's sent from now on counts from what was committed then."""
+def moved(project: str, to_hub: bool, started: float, from_hub: bool = True) -> None:
+    """After a move: what's sent from now on counts from what was committed then. Between two other computers it has what it had."""
+    if not to_hub and not from_hub:
+        return
     _keep(project, commit=None, last=None, failed=None)
     if not to_hub:
         try:

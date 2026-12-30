@@ -141,6 +141,12 @@
   <ol class="mv-steps" id="mv-steps"></ol>
 </div>
 
+<div class="card" id="sb" style="margin-bottom:16px" hidden>
+  <div class="card-h"><h2>Standby</h2><span class="chip" id="sb-chip"></span></div>
+  <div id="sb-now" class="small" style="display:grid; gap:6px" aria-live="polite"></div>
+  <div class="actions" style="margin-top:12px" id="sb-acts"></div>
+</div>
+
 <div class="card" id="code" style="margin-bottom:16px" hidden>
   <div class="card-h"><h2 id="code-h"></h2><button type="button" class="sm primary" id="code-send">Send update</button></div>
   <div id="code-now" class="small" aria-live="polite"></div>
@@ -169,6 +175,19 @@
     <div id="mv-plan" aria-live="polite"></div>
     <div class="actions" style="justify-content:flex-end; margin-top:14px"><button type="button" class="ghost" data-close>Cancel</button>
       <button type="button" class="primary" id="mv-go" disabled>Move it</button></div>
+  </div>
+</dialog>
+
+<dialog id="standby">
+  <div class="dlg-h"><h2>Standby for {{ project.name }}</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
+  <div class="dlg-b">
+    <p class="muted small" id="sb-from" style="margin-top:0"></p>
+    <div class="radio-cards" id="sb-to"></div>
+    <div class="field"><label for="sb-every">Copy it</label>
+      <select id="sb-every"><option value="5">Every 5 minutes</option><option value="15" selected>Every 15 minutes</option><option value="60">Every hour</option></select></div>
+    <div id="sb-plan" aria-live="polite"></div>
+    <div class="actions" style="justify-content:flex-end; margin-top:14px"><button type="button" class="ghost" data-close>Cancel</button>
+      <button type="button" class="primary" id="sb-go" disabled>Set it up</button></div>
   </div>
 </dialog>
 
@@ -361,6 +380,101 @@ function mvShow(m) {
   else if (mvTimer) { mvTimer = null; mvOptions(); }
 }
 mvOptions();
+
+// ---- a second computer that can take it over (standby.py): choose it, see how fresh its copy is, switch to it
+let sbTimer = null, sbPick = null, sbOpt = null;
+async function sbAsk(path, body) {
+  try {
+    const res = await fetch("/api/standby/" + encodeURIComponent(NAME) + path, path ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})} : {});
+    return await res.json();
+  } catch (e) { return {ok: false, error: "No answer from procmon"}; }
+}
+const ago = t => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+function sbBtn(text, cls, fn) { const b = line("button", text, "sm " + cls); b.type = "button"; b.onclick = async () => { b.disabled = true; await fn(); b.disabled = false; }; return b; }
+async function sbShow() {
+  clearTimeout(sbTimer);
+  const o = await sbAsk("");
+  sbTimer = setTimeout(sbShow, o.ok && o.standby && (o.standby.copying || !o.standby.ready) ? 4000 : 15000);
+  $("sb").hidden = !o.ok || o.stays;
+  if (!o.ok || o.stays) return;
+  sbOpt = o;
+  const s = o.standby, now = [], acts = [], say = (t, c) => now.push(line("div", t, c));
+  const act = async (path, body) => { const r = await sbAsk(path, body); if (!r.ok) pm.toast(r.error, true); else if (r.left) pm.toast(r.left, true); if (r.move) mvShow(r.move); sbShow(); };
+  let chip = ["Off", ""];
+  if (!s) {
+    say("Keep a copy on another computer, ready to take over if this one goes down.", "muted");
+    if (!o.computers.length) say("None of your other computers is on right now.", "muted");
+    else acts.push(sbBtn("Choose a standby", "primary", async () => sbOpen()));
+  } else {
+    chip = s.down_since ? ["Main one down", "red"] : s.fence ? ["Waiting", "amber"] : s.error ? ["Copy failed", "red"] : s.behind ? ["Behind", "amber"] : !s.ready ? ["Setting up", "accent"] : ["Ready", "green"];
+    say(`Runs on ${s.from}. ${s.to} is the standby, copied every ${s.every === 60 ? "hour" : s.every + " minutes"}.`);
+    if (s.down_since) say(`Down since ${new Date(s.down_since * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}: ${s.down_why}.`, "");
+    if (s.fence) say(`${s.fence} is off. When it's back it's told to stop its own copy, then it gets a fresh one.`, "muted");
+    else if (s.copying) say(s.ready ? "Copying now…" : "Making the first copy…", "muted");
+    if (s.copied_at) say(`Last copy: ${ago(s.copied_at)}`, "muted");
+    if (s.error) say("Last try: " + s.error, "");
+    if (s.ready) acts.push(sbBtn(`Switch to ${s.to}`, s.down_since ? "primary" : "", async () => {
+      const lose = s.down_since ? `Anything saved after the last copy (${ago(s.copied_at)}) stays on ${s.from} if it can't be reached.` : "The last changes are copied first. It's off for a short while.";
+      if (confirm(`Switch ${NAME} to ${s.to}? ${lose}`)) await act("/switch");
+    }));
+    if (!s.fence && !s.down_since) acts.push(sbBtn("Copy now", "", () => act("/copy")));
+    if (!s.fence) acts.push(sbBtn("Change", "", async () => sbOpen()), sbBtn("Turn off", "ghost", async () => {
+      if (confirm(`Turn standby off? The copy on ${s.to} is deleted. ${NAME} keeps running on ${s.from}.`)) await act("/off");
+    }));
+  }
+  $("sb-chip").textContent = chip[0];
+  $("sb-chip").className = "chip " + chip[1];
+  $("sb-now").replaceChildren(...now);
+  $("sb-acts").replaceChildren(...acts);
+}
+function sbOpen() {
+  const o = sbOpt, s = o.standby;
+  sbPick = null;
+  $("sb-go").disabled = true;
+  $("sb-plan").replaceChildren();
+  $("sb-every").value = s ? s.every : 15;
+  $("sb-from").textContent = `It runs on ${o.from}. Pick the computer that should be able to take over.` + (o.from === o.hub ? "" : ` ${o.hub} isn't offered: its folder is where the code is edited.`);
+  $("sb-to").replaceChildren(...o.computers.map(c => {
+    const l = document.createElement("label"), i = Object.assign(document.createElement("input"), {type: "radio", name: "sb-to", value: c, checked: !!s && s.to === c});
+    const t = line("span", c);
+    if (s && s.to === c) { t.append(line("small", "The standby now")); sbPick = c; $("sb-go").disabled = false; }
+    i.onchange = () => sbCheck(c);
+    l.append(i, t);
+    return l;
+  }));
+  $("standby").showModal();
+}
+async function sbCheck(to) {
+  sbPick = to;
+  const s = sbOpt.standby, box = (cls, head, items) => { const d = line("div", "", "mv-box " + cls), ul = line("ul", "", "mv-list"); d.append(line("b", head)); ul.append(...items.map(t => line("li", t))); if (items.length) d.append(ul); return d; };
+  if (s && s.to === to) { $("sb-plan").replaceChildren(); $("sb-go").disabled = false; return; }
+  $("sb-go").disabled = true;
+  $("sb-plan").replaceChildren(line("p", `Checking ${to}…`, "muted"));
+  const p = await sbAsk("/check", {to});
+  if (sbPick !== to) return;
+  const out = [];
+  if (!p.ok) out.push(box("red", p.error, []));
+  else if (p.block.length) out.push(box("red", `${to} can't be its standby yet`, p.block));
+  else {
+    out.push(box("green", `${to} can take over`, [
+      `${p.files.toLocaleString()} files (${size(p.bytes)})` + (p.schemas.length ? ` and its database (${size(p.db_bytes)})` : "") + " are copied there. After that, only what changed.",
+      "You get a text and an email if it goes down. Nothing switches until you say so.",
+      "Whatever was saved after the last copy can be missing if the main one dies."].concat(s ? [`The copy on ${s.to} is deleted.`] : [])));
+    $("sb-go").disabled = false;
+  }
+  if (p.ok && p.notes.length) out.push(box("amber", "Good to know", p.notes));
+  $("sb-plan").replaceChildren(...out);
+}
+$("sb-go").onclick = async () => {
+  $("sb-go").disabled = true;
+  $("sb-go").classList.add("busy");
+  const r = await sbAsk("/set", {to: sbPick, every: Number($("sb-every").value)});
+  $("sb-go").classList.remove("busy");
+  if (!r.ok) { pm.toast(r.error, true); $("sb-go").disabled = false; return; }
+  $("standby").close();
+  sbShow();
+};
+sbShow();
 
 // ---- new code for a project that runs on another computer (send_update.py)
 let codeTimer = null;
