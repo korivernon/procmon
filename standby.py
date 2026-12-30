@@ -16,7 +16,8 @@
 #   project folders are where code is edited, and a copy would overwrite that.
 #
 #   State: ~/.config/procmon/moves/standby/<project>.json. A copy on its way is in moves/spool, encrypted, and removed once it's there.
-#     python3.11 -m procmon.standby PROJECT              how it stands
+#     python3.11 -m procmon.standby [PROJECT]            how it stands
+#     python3.11 -m procmon.standby PROJECT set COMPUTER MINUTES     asks the running procmon to set it up
 # ----------------------------------------------------------------------------
 
 from __future__ import annotations
@@ -257,9 +258,25 @@ def copy_now(project: str) -> None:
         send_update._busy.release()
 
 
+def asked() -> None:
+    """What was asked for on the command line: files only this user can write."""
+    at = move.DIR / "asked-standby"
+    for f in sorted(at.glob("*.json")) if at.is_dir() else []:
+        got = move._read(f)
+        f.unlink()
+        try:
+            set_up(got["project"], got["to"], got["every"])
+            said = f"{got['to']} is set as the standby"
+        except (Stop, KeyError) as e:
+            said = f"not set up: {e}"
+        log.info("standby for %s: %s", got.get("project"), said)
+        move._write(move.DIR / "asked-standby" / "last.txt", {"project": got.get("project"), "said": said, "at": time.time()})
+
+
 def copies() -> None:
     """The ones that are due, one after the other."""
     from procmon import link
+    asked()
     on = {s["name"] for s in link.statuses() if s["ok"]} | {move.hub_name()}
     for s in everyone():
         wait = s["every"] * 60 if s.get("ready") and not s.get("error") else 60 if not s.get("error") else 300
@@ -550,6 +567,10 @@ def routes(bp, guard, answer) -> None:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 4 and argv[1] == "set" and argv[3].isdigit():
+        move._write(move.DIR / "asked-standby" / f"{time.time():.3f}.json", {"project": argv[0], "to": argv[2], "every": int(argv[3])})
+        print("asked")
+        return 0
     for s in everyone():
         if not argv or s["project"] == argv[0]:
             print(f"{s['project']}: runs on {s['from']}, standby {s['to']}, every {s['every']} min, last copy {_clock(s.get('copied_at'))}"
