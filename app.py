@@ -1369,6 +1369,12 @@ def _reconcile_loop():
                 for process in running_desired:
                     if pm.is_actually_running(process.pid, process.process_start_time):
                         continue
+                    # Perhaps someone is just restarting it: 12/31, a look in that half second took it for a crash and
+                    # started a second one next to theirs. A real crash is still one two seconds later.
+                    time.sleep(2)
+                    db.refresh(process)
+                    if process.desired_state != "running" or pm.is_actually_running(process.pid, process.process_start_time):
+                        continue
                     if not _here(process)[0]:
                         continue    # meant to be down on this machine: neither a crash nor something to restart
 
