@@ -1,5 +1,5 @@
 // A project or process on another computer (birkbluff, VSERVER...), from what that computer's procmon last reported to
-// this one: how it's doing and its log. Load, crashes and history stay with the computer it runs on. Read-only.
+// this one: how it's doing and its log. Load, crashes and history stay with the computer it runs on. Its buttons are in Controls.swift.
 // (Asked 12/29: "why dont i see birkbluff processes hwre".)
 import SwiftUI
 
@@ -11,8 +11,11 @@ struct MachineProjectPage: View {
             VStack(spacing: 14) {
                 Card(title: "Processes", trailing: machine) {
                     ForEach(p.processes) { proc in
-                        NavigationLink { MachineProcessPage(machine: machine, project: p, start: proc) } label: { ProcessRow(proc: proc) }
-                            .buttonStyle(.plain)
+                        HStack(spacing: 4) {
+                            NavigationLink { MachineProcessPage(machine: machine, project: p, start: proc) } label: { ProcessRow(proc: proc) }
+                                .buttonStyle(.plain)
+                            ControlMenu(p: proc, machine: machine)
+                        }
                     }
                     if p.processes.isEmpty { Text("It has no processes.").font(.subheadline).foregroundStyle(PM.muted) }
                 }
@@ -54,6 +57,7 @@ struct MachineProcessPage: View {
                         Text("It crashed and is waiting for your OK to start again.").font(.subheadline).foregroundStyle(PM.amber)
                     }
                 }
+                ControlBar(p: p, machine: machine) { await load() }
                 Card {
                     NavigationLink { LogPage(id: p.id, name: p.name, machine: machine) } label: {
                         DrillRow(icon: "text.alignleft", title: "Log", value: "Latest lines")
@@ -61,6 +65,12 @@ struct MachineProcessPage: View {
                     if let url = project.public_url, let u = URL(string: url) {
                         Divider().overlay(PM.card2)
                         Link(destination: u) { DrillRow(icon: "safari", title: "Open its site", value: u.host() ?? "") }.buttonStyle(.plain)
+                    }
+                }
+                if let cmd = p.command {
+                    Card(title: "Command") {
+                        Text(cmd).font(.footnote.monospaced()).foregroundStyle(PM.text).textSelection(.enabled)
+                        if let w = p.working_dir, !w.isEmpty { Text("In \(w)").font(.caption.monospaced()).foregroundStyle(PM.muted) }
                     }
                 }
             }

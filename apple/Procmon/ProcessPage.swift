@@ -1,5 +1,5 @@
 // One process up close, opened from its row on Projects: how it's doing now, then its log, history, growth and setup
-// to drill into. Read-only, like the rest of Projects. (Asked 12/28: "click into this and it pop out the page for this
+// to drill into, and its buttons (Controls.swift). (Asked 12/28: "click into this and it pop out the page for this
 // particular process where I can see and drill into different details".)
 import Charts
 import SwiftUI
@@ -28,6 +28,7 @@ struct ProcessPage: View {
                     if let d {
                         if let error { Text(error).font(.caption).foregroundStyle(PM.amber) }
                         top(d)
+                        ControlBar(p: d.proc) { await load() }
                         if let r = d.running { now(r) }
                         drill(d)
                         GrowthCard(growth: d.growth, hasDB: !d.db_tables.isEmpty)
@@ -72,7 +73,7 @@ struct ProcessPage: View {
             if d.awaiting_restart_confirmation {
                 Text("It crashed and is waiting for your OK to start again.").font(.subheadline).foregroundStyle(PM.amber)
             } else if d.gave_up {
-                Text("procmon stopped restarting it after repeated crashes. Start it from the web page.")
+                Text("procmon stopped restarting it after repeated crashes. Start it again below.")
                     .font(.subheadline).foregroundStyle(PM.amber)
             }
         }
@@ -302,6 +303,10 @@ struct LogPage: View {
                 Button { follow.toggle() } label: { Image(systemName: follow ? "pause.fill" : "play.fill") }
                     .accessibilityLabel(follow ? "Pause updates" : "Keep it updating")
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { UIPasteboard.general.string = shown.map(\.text).joined(separator: "\n") } label: { Image(systemName: "doc.on.doc") }
+                    .accessibilityLabel("Copy the log").disabled(shown.isEmpty)
+            }
         }
         .task(id: follow) {
             if text == nil { await load() }
@@ -435,7 +440,10 @@ struct ProjectPage: View {
                     }
                     Card(title: "Processes") {
                         ForEach(d.processes) { p in
-                            NavigationLink { ProcessPage(id: p.id, name: p.name) } label: { ProcessRow(proc: p) }.buttonStyle(.plain)
+                            HStack(spacing: 4) {
+                                NavigationLink { ProcessPage(id: p.id, name: p.name) } label: { ProcessRow(proc: p) }.buttonStyle(.plain)
+                                ControlMenu(p: p) { await load() }
+                            }
                         }
                         if d.processes.isEmpty { Text("It has no processes.").font(.subheadline).foregroundStyle(PM.muted) }
                     }

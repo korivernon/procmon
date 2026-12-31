@@ -360,6 +360,10 @@ def _do(app, cmd: dict) -> dict:
             resp = nodes._run_action(cmd["process_id"], cmd["action"])
         resp, code = resp if isinstance(resp, tuple) else (resp, 200)
         return dict(resp.get_json(), http=code)
+    if kind == "edit":
+        from procmon import nodes
+        with app.app_context():
+            return nodes.run_edit(cmd["process_id"], cmd.get("fields") or {})
     if kind == "logs":
         from procmon import process_manager as pm
         from procmon.db import get_session

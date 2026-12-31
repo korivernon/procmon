@@ -92,6 +92,33 @@ enum API {
         return data
     }
 
+    /// One of the web page's own buttons: those answer with a redirect back to the page, which isn't followed.
+    static func act(_ path: String, form: [String: String]? = nil, timeout: TimeInterval = 60) async throws {
+        var r = URLRequest(url: URL(string: path, relativeTo: Shared.baseURL)!, timeoutInterval: timeout)
+        r.httpMethod = "POST"
+        if let t = Keychain.token { r.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
+        if let form {
+            let ok = CharacterSet.alphanumerics.intersection(.init(charactersIn: Unicode.Scalar(0)...Unicode.Scalar(127)))
+            func e(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: ok) ?? "" }
+            r.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            r.httpBody = Data(form.map { e($0.key) + "=" + e($0.value) }.joined(separator: "&").utf8)
+        }
+        let (data, resp) = try await URLSession.shared.data(for: r, delegate: StayPut())
+        let http = resp as? HTTPURLResponse, code = http?.statusCode ?? 0
+        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if code == 401 || (300..<400).contains(code) && http?.value(forHTTPHeaderField: "Location")?.contains("/login") == true {
+            throw APIError(message: "procmon asked to sign in again.", signedOut: true)
+        }
+        if (200..<400).contains(code), json?["ok"] as? Bool != false { return }
+        let text = String(decoding: data, as: UTF8.self)
+        throw APIError(message: json?["error"] as? String ?? (text.isEmpty || text.contains("<") ? "procmon answered \(code)." : text))
+    }
+
+    private final class StayPut: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
     static func get<T: Decodable>(_ path: String, as: T.Type = T.self, timeout: TimeInterval = 20) async throws -> T {
         try JSONDecoder().decode(T.self, from: try await request(path, timeout: timeout))
     }

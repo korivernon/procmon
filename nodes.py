@@ -32,6 +32,7 @@ from procmon.auth import login_required
 bp = Blueprint("nodes", __name__)
 
 ACTIONS = ("start", "stop", "restart", "trigger", "stop-scheduled")
+EDITABLE = ("name", "command", "working_dir", "autostart", "schedule_cron", "db_tables", "live_only", "only_platform")
 UA = {"User-Agent": "procmon-hub/1.0"}         # Cloudflare turns away the default python-requests agent on some hosts
 
 
@@ -195,6 +196,32 @@ def hub_action(name, process_id, action):
         return jsonify(body), r.status_code
     except Exception as exc:
         return jsonify({"ok": False, "error": f"{name} didn't answer: {type(exc).__name__}"}), 502
+
+
+def run_edit(process_id: str, fields: dict):
+    """The Edit form's own code, for a change that came from the hub: same checks, same defaults."""
+    from flask import current_app
+    from procmon import app as A
+    with current_app.test_request_context(method="POST", data={k: str(v) for k, v in fields.items() if k in EDITABLE}):
+        out = A.edit_process_route.__wrapped__(process_id)
+    if isinstance(out, tuple):
+        return {"ok": False, "error": str(out[0]), "http": out[1]}
+    return {"ok": True}
+
+
+@bp.route("/nodes/<name>/processes/<process_id>/edit", methods=["POST"])
+@login_required
+def hub_edit(name, process_id):
+    """A linked computer's process: its command, folder, schedule and the rest (asked 12/31)."""
+    if not _linked(name):
+        return jsonify({"ok": False, "error": f"{name} isn't linked to procmon"}), 404
+    from procmon import link
+    out = link.send(name, {"type": "edit", "process_id": process_id, "fields": request.form.to_dict()})
+    if out.get("error") == "unknown command edit":
+        out["error"] = f"procmon on {name} has to be updated before its settings can be changed from here. Nothing was changed."
+    out.pop("status", None)
+    code = out.pop("http", 200 if out.get("ok") else 502)
+    return jsonify(out), code
 
 
 @bp.route("/nodes/<name>/processes/<process_id>/logs")

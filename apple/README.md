@@ -28,7 +28,11 @@ Screenshots: `docs/ios-*.png`.
 **Usage › AI API** (12/26): spend by app and use, the model each use gets, and what the providers billed. **Today's limit** there is
 the daily AI spending limit (`tripwire.py`); once passed, the AI tab leads with what spent it and *Turn AI back on*. A yellow
 project, or one with something down, opens by itself on the Projects tab. Tap a project or a process for
-its own page (`process_detail.py`): load now, log, crashes and history, data written, setup. Read-only.
+its own page (`process_detail.py`): load now, log, crashes and history, data written, setup.
+
+**Controls** (12/31, `Controls.swift`): Start, Restart, Stop, Run now, Stop this run and Edit (command, folder, schedule and the rest) on a
+process's page, and behind **...** beside it in the lists, on this computer or a linked one. They use the web page's own routes; Edit on a
+linked computer goes through `nodes.hub_edit`. Test: `tests/controls_check.py`.
 
 **Usage › AI API › Call log** (12/26): every AI call with when, what for, where from, its cost and its share of the total; tap a bar
 or an app to filter. The daily limit can be changed on the limit card.

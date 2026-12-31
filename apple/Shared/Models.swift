@@ -181,6 +181,13 @@ struct ProjectStatus: Decodable, Identifiable {
         var runs_on: String?
         var log_bytes_24h: String?
         var awaiting_restart_confirmation: Bool?
+        /// how it's set up, for Edit (from /api/status and /api/nodes)
+        var command: String?
+        var working_dir: String?
+        var autostart: Bool?
+        var live_only: Bool?
+        var only_platform: String?
+        var db_tables: String?
         /// only on a project's own page
         var cpu: Double?
         var memory: Double?
@@ -273,6 +280,12 @@ struct ProcessDetail: Decodable {
     var growth: [String: [Slot]]
     var events: [Event]
     var elsewhere: Bool { !(off_here ?? "").isEmpty }
+    /// the same process as the lists have it; a scheduled one counts as running only during a run
+    var proc: ProjectStatus.Proc {
+        .init(id: id, name: name, status: run_mode == "scheduled" || running == nil ? status : "green",
+              desired_state: run_mode == "scheduled" ? (running == nil ? "stopped" : "running") : desired_state,
+              run_mode: run_mode, schedule_cron: schedule_cron, last_started_at: last_started_at, off_here: off_here, runs_on: runs_on)
+    }
 }
 
 /// GET /api/app/project/<id> -- a project's processes together

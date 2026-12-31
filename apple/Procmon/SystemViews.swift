@@ -235,8 +235,11 @@ struct ProjectRow: View {
                     .buttonStyle(.plain).accessibilityHint("Opens the project")
                     Divider().overlay(PM.card2)
                     ForEach(p.processes) { proc in
-                        Button { shown = proc } label: { ProcessRow(proc: proc).padding(.vertical, 8) }
-                            .buttonStyle(.plain).accessibilityHint("Opens this process")
+                        HStack(spacing: 4) {
+                            Button { shown = proc } label: { ProcessRow(proc: proc).padding(.vertical, 8) }
+                                .buttonStyle(.plain).accessibilityHint("Opens this process")
+                            ControlMenu(p: proc, machine: machine)
+                        }
                     }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 2)
