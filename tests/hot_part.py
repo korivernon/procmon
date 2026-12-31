@@ -133,6 +133,16 @@ def run(m) -> None:
         except InvalidStatus as e:
             check(f"the door stays shut: {label}", e.response.status_code == 401)
 
+    # ---- taken out on purpose, for a while (tests/failover_live.py)
+    at = T / "other-moves/hot/toy.out"
+    at.write_text(str(time.time() + 3600))
+    time.sleep(5)
+    check("asked out for too long: stays in", inside("other"))
+    at.write_text(str(time.time() + 12))
+    check("asked out: it leaves at once, the main one serves", wait_for(lambda: not inside("other"), 9) and inside("hub") and visit("https://toy.example/") == 200)
+    check("and is back by itself", wait_for(lambda: inside("other"), 30))
+    at.unlink()
+
     # ---- one goes out, then the other
     check("both well", seen() == {"hub": True, "other": True} and not told, hot.of("toy"))
     say = json.loads((T / "other-moves/hot/toy.status").read_text())

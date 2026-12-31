@@ -67,6 +67,18 @@ def _status(project: str) -> Path:
     return _dir() / f"{project}.status"
 
 
+MOST_OUT = 60
+
+
+def _out(project: str) -> bool:
+    """Asked to stay out of the tunnel until a time, a minute at most (tests/failover_live.py): a file only this user can write. The
+    program does it itself, because Windows lets no other logon end its connector (12/30: "Access is denied", 91 times)."""
+    try:
+        return 0 < float((_dir() / f"{project}.out").read_text().strip().lstrip("\ufeff")) - time.time() <= MOST_OUT
+    except (OSError, ValueError):
+        return False
+
+
 def cloudflared() -> str | None:
     exe = "cloudflared.exe" if os.name == "nt" else "cloudflared"
     spots = [os.environ.get("PROCMON_CLOUDFLARED"), shutil.which("cloudflared"), Path.home() / ".local/bin" / exe, f"/opt/homebrew/bin/{exe}",
@@ -123,6 +135,11 @@ def _stop_all(project: str) -> None:
             except psutil.Error:
                 pass
             _end(said["runner"])
+        except psutil.AccessDenied:                     # Windows: started before procmon was, in another logon. It ends by itself
+            try:                                        # once its settings are gone (Runner.run)
+                p.wait(40)
+            except psutil.Error:
+                pass
         except psutil.Error:
             pass
     now = move._read(_status(project))
@@ -531,7 +548,7 @@ class Runner:
             except psutil.Error:
                 return None
         move._write(_status(self.project), {"runner": _who(os.getpid()), "at": time.time(), "in": bool(self.connector and self.connector.poll() is None),
-                                            "why": self.why, "connector": who(self.connector), "app": [w for p in self.apps if (w := who(p))]})
+                                            "why": self.why, "out": True, "connector": who(self.connector), "app": [w for p in self.apps if (w := who(p))]})
 
     async def run(self) -> None:
         self.say()
@@ -551,14 +568,15 @@ class Runner:
                     await asyncio.to_thread(self.leave)
                     self.say()
                     await asyncio.to_thread(self.run_app)
-                why = await self.look()
+                out = _out(self.project)
+                why = "taken out for a moment, for a test" if out else await self.look()
                 if stop.is_set() or not _conf(self.project).exists():
                     break                               # told to stop meanwhile: nothing is started anymore
                 self.bad, self.good = (self.bad + 1, 0) if why else (0, self.good + 1)
                 if not why:
                     self.why = ""
                     self.join()
-                elif self.bad >= MISSES or not self.connector:
+                elif out or self.bad >= MISSES or not self.connector:
                     self.why = why
                     await asyncio.to_thread(self.leave)
                 self.say()

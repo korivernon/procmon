@@ -44,38 +44,59 @@ def visit(n):
         return 0
 
 
-before = count()
+STATUS = f"$env:USERPROFILE\\.config\\procmon\\moves\\hot\\{project}.status"
+QUIET = "$ProgressPreference='SilentlyContinue'; "
+
+
+def main_side():
+    """[in the tunnel, knows how to step out]"""
+    return far(s["from"], QUIET + f'$j = Get-Content "{STATUS}" | ConvertFrom-Json; "$($j.in) $($j.out)"').split()
+
+
+before, there = count(), main_side()
 sides = {n: x["ok"] for n, x in s["hot"].get("sides", {}).items()}
-fine = s["hot"].get("status") == "on" and len(sides) == 2 and all(sides.values()) and before.startswith("True") and [visit(i) for i in range(5)] == [200] * 5
-print("both:", sides, "| second in the tunnel, visits so far:", before, "| ready:", fine)
+fine = (s["hot"].get("status") == "on" and len(sides) == 2 and all(sides.values()) and before.startswith("True") and there == ["True", "True"]
+        and [visit(i) for i in range(5)] == [200] * 5)
+print("both:", sides, "| second in the tunnel, visits so far:", before, "| main in the tunnel, can step out:", there, "| ready:", fine)
 if not fine or not go:
     sys.exit(0 if fine else 1)
 
-# Only the shared tunnel's connector: every other cloudflared there is noted first and left alone. Ends by itself after 30 s, and
-# procmon's program there puts it back.
-DROP = f'''$f = "$env:USERPROFILE\\.config\\procmon\\moves\\hot\\{project}.status"
-$c = (Get-Content $f | ConvertFrom-Json).connector[0]
-$leave = @(Get-Process cloudflared | Where-Object {{ $_.Id -ne $c }} | ForEach-Object Id)
-$end = (Get-Date).AddSeconds(30); $n = 0
-while ((Get-Date) -lt $end) {{ Get-Process cloudflared -ErrorAction SilentlyContinue | Where-Object {{ $leave -notcontains $_.Id }} | ForEach-Object {{ Stop-Process -Id $_.Id -Force; $n++ }}; Start-Sleep -Milliseconds 300 }}
-"dropped $n, left alone $($leave.Count)"'''
+# The program there takes its own connector out for 30 s and puts it back (hot._out). This only asks, and notes what it says.
+ASK = QUIET + f'''$at = "{STATUS}" -replace "status$", "out"
+$t0 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000
+[IO.File]::WriteAllText($at, ($t0 + 30).ToString([Globalization.CultureInfo]::InvariantCulture))
+$left = $null; $back = $null
+while ($true) {{ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000 - $t0
+  try {{ $j = Get-Content "{STATUS}" -ErrorAction Stop | ConvertFrom-Json }} catch {{ $j = $null }}
+  if ($j) {{ if (-not $j.in -and $left -eq $null) {{ $left = $now }}; if ($j.in -and $left -ne $null) {{ $back = $now; break }} }}
+  if ($now -gt 70) {{ break }}; Start-Sleep -Milliseconds 300 }}
+Remove-Item $at -ErrorAction SilentlyContinue
+ConvertTo-Json @{{left=$left; back=$back}} -Compress'''
 said, start, got = [], time.time(), []
-threading.Thread(target=lambda: said.append(far(s["from"], DROP, 60)), daemon=True).start()
+threading.Thread(target=lambda: said.append(far(s["from"], ASK, 90)), daemon=True).start()
 n = 0
 while time.time() - start < 75:
     n += 1
     t = time.time()
-    got.append((round(t - start), visit(n), round(time.time() - t, 2)))
+    got.append((round(t - start, 1), visit(n), round(time.time() - t, 2)))
     time.sleep(0.25)
-print(said)
-print("answers:", dict(collections.Counter(c for _, c, _ in got)))
-print("not 200 at second:", [(t, c, d) for t, c, d in got if c != 200])
-print("slowest:", max(d for *_, d in got), "s")
-print("second computer, visits after:", count())
-end = time.time() + 90
-while time.time() < end:
-    now = far(s["from"], f'(Get-Content "$env:USERPROFILE\\.config\\procmon\\moves\\hot\\{project}.status" | ConvertFrom-Json).in')
-    if now == "True":
-        break
-    time.sleep(5)
-print("main computer back in the tunnel:", now, "| site:", [visit(i) for i in range(5)])
+end = time.time() + 40
+while not said and time.time() < end:
+    time.sleep(1)
+after = count()
+try:
+    was = json.loads(said[0][said[0].index("{"):])
+except (IndexError, ValueError):
+    was = {}
+bad = [(t, c, d) for t, c, d in got if c != 200]
+carried = int(after.split()[-1]) - int(before.split()[-1])
+print("the main computer was out from second", was.get("left"), "to", was.get("back"))
+print("answers:", dict(collections.Counter(c for _, c, _ in got)), "| slowest:", max(d for *_, d in got), "s")
+print("not 200:", len(bad), "between seconds", (bad[0][0], bad[-1][0]) if bad else None, bad[:40])
+print("visits the second computer carried:", carried)
+print("now, main in the tunnel:", main_side()[:1], "| site:", [visit(i) for i in range(5)])
+if was.get("left") is None or was.get("back") is None:
+    print("RESULT: NOT TESTED, the main computer never left the tunnel" if was.get("left") is None else "RESULT: LOOK NOW, the main computer isn't back in the tunnel")
+    sys.exit(1)
+print("RESULT:", "the second computer took over" if carried else "FAILED, the second computer carried nothing")
+sys.exit(0 if carried else 1)
