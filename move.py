@@ -209,9 +209,37 @@ def _source_text(folder: str) -> str:
     return "\n".join(out)
 
 
-def _uses(schema: str, text: str) -> bool:
-    s = re.escape(schema)
-    return bool(re.search(rf"""["']{s}["']|\bSCHEMA\s+(IF\s+NOT\s+EXISTS\s+)?{s}\b|\b(FROM|JOIN|INTO|UPDATE|TABLE|EXISTS)\s+{s}\.""", text, re.I))
+def _tables() -> dict:
+    """{schema: its tables}, for every app's tables in this computer's database."""
+    out = {s: set() for s in _schemas()}
+    for s, t in _sql("SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p','v','m')"):
+        if s in out:
+            out[s].add(t)
+    return out
+
+
+def _plain_name(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def whose(project: str, folder: str, text: str, env: dict, tables: dict, projects: list) -> tuple[list, dict]:
+    """(the project's own set of tables, {another app's set: the tables of it that it names}). An app's name in quotes alone ("everything", a
+    link to "ahia_id") says nothing about tables: that kept Spotter from moving (12/31)."""
+    q = r"[\"']?"
+    said = {v.strip() for k, v in env.items() if "SCHEMA" in k.upper()} | {m for v in env.values() for m in re.findall(r"search_path(?:=|%3D)(\w+)", v)}
+    default = set(re.findall(r"""(?:environ\.get|getenv)\(\s*["']\w*SCHEMA\w*["']\s*,\s*["'](\w+)["']""", text))
+    named = set(re.findall(rf"\bSCHEMA\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?{q}(\w+)", text, re.I)) | set(re.findall(rf"search_path\s*(?:=|%3D|TO)\s*{q}(\w+)", text, re.I))
+    named |= set(re.findall(r"""schema\w{0,30}["']?\]?\s*(?::\s*str\s*)?(?:=|,|:|\bor\b)\s*["'](\w+)["']""", text, re.I)) | said | default
+    used: dict = {}
+    for s, t in re.findall(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE|EXISTS|ON|ONLY|REFERENCES)\s+{q}(\w+){q}\.{q}(\w+)", text, re.I):
+        if t in tables.get(s, ()):
+            used.setdefault(s, set()).add(t)
+    here = {_plain_name(project), _plain_name(folder)}
+    theirs = {_plain_name(p) for p in projects} - here          # another project's own set is never this one's
+    named = {s for s in named if s in tables}
+    mine = {s for s in named if _plain_name(s) not in theirs}
+    own = next((x for x in (mine & said, mine & default, {s for s in mine if _plain_name(s) in here}, mine) if x), set())
+    return sorted(own), {s: sorted(used.get(s, ())) for s in sorted((named | set(used)) - own)}
 
 
 def _env(folder: str) -> dict:
@@ -265,6 +293,8 @@ def op_facts(project: str, **_) -> dict:
             if r.run_mode == "scheduled" and A._is_alive(r):
                 block.append(f"{r.name} is in the middle of a run: try again when it's done")
         url = p.public_url
+        from procmon.models import Project
+        names = [n for n, in db.query(Project.name)]
     if project in STAY:
         block.append("the other apps and the move itself depend on it")
     size = count = 0
@@ -277,7 +307,7 @@ def op_facts(project: str, **_) -> dict:
     env = _env(folder)
     pg = {k: v for k, v in env.items() if machine._PG_URL.match(v)}
     away = [k for k, v in pg.items() if machine._PG_URL.match(v).group(3).lower() not in machine._LOCAL]
-    schemas = sorted(s for s in _schemas() if _uses(s, text)) if (pg or "postgresql" in text) else []
+    schemas, borrowed = whose(project, rel, text, env, _tables(), names) if (pg or "postgresql" in text) else ([], {})
     for s in schemas:
         others = [d.name for d in Path(machine.root()).iterdir()
                   if d.is_dir() and d.name not in SKIP and d.name != rel.split("/")[0] and (d / ".env").is_file()
@@ -285,10 +315,13 @@ def op_facts(project: str, **_) -> dict:
         if others:
             notes.append(f"{', '.join(others)} also uses its database tables ({s})")
     if len(schemas) > 1:
-        block.append(f"it uses more than one app's database tables ({', '.join(schemas)}), so moving it would leave some behind")
+        block.append(f"it has more than one set of database tables ({', '.join(schemas)}), and which are its own couldn't be told")
+    for s, some in borrowed.items():
+        block.append(f"it also uses {s}'s database tables" + (f" ({', '.join(some[:3])}{' and more' if len(some) > 3 else ''})" if some else "")
+                     + f", which stay on {machine.name()}: it couldn't reach them from there")
     if away:
         notes.append(f"its database is on another computer and stays there ({', '.join(away)})")
-    if (pg or "postgresql" in text) and not schemas and not away:
+    if (pg or "postgresql" in text) and not schemas and not borrowed and not away:
         block.append("it uses Postgres, but which tables are its own couldn't be told")
     if not _venv(folder) and any("venv" in r["command"] for r in procs):
         block.append("its python environment is missing")
