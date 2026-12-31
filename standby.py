@@ -18,6 +18,7 @@
 #   State: ~/.config/procmon/moves/standby/<project>.json. A copy on its way is in moves/spool, encrypted, and removed once it's there.
 #     python3.11 -m procmon.standby [PROJECT]            how it stands
 #     python3.11 -m procmon.standby PROJECT set COMPUTER MINUTES     asks the running procmon to set it up
+#     python3.11 -m procmon.standby COMPUTER update-node             asks it to update procmon on a linked computer
 #     python3.11 -m procmon.standby PROJECT hot on|off   both computers at once (hot.py), or one again
 # ----------------------------------------------------------------------------
 
@@ -278,7 +279,13 @@ def asked() -> None:
         got = move._read(f)
         f.unlink()
         try:
-            if "hot" in got:
+            if "node" in got:                           # what its Update button does, when it isn't this version yet
+                from procmon import link
+                if got["node"] not in link.linked_names():
+                    raise Stop(f"{got['node']} isn't a linked computer")
+                move.ready(Side(got["node"]))
+                said = f"procmon on {got['node']} is this version"
+            elif "hot" in got:
                 from procmon import hot
                 (hot.turn_on if got["hot"] else hot.turn_off)(got["project"])
                 said = f"hot/hot is being turned {'on' if got['hot'] else 'off'}"
@@ -287,8 +294,8 @@ def asked() -> None:
                 said = f"{got['to']} is set as the standby"
         except (Stop, KeyError) as e:
             said = f"not set up: {e}"
-        log.info("standby for %s: %s", got.get("project"), said)
-        move._write(move.DIR / "asked-standby" / "last.txt", {"project": got.get("project"), "said": said, "at": time.time()})
+        log.info("asked for %s: %s", got.get("project") or got.get("node"), said)
+        move._write(move.DIR / "asked-standby" / "last.txt", {"project": got.get("project") or got.get("node"), "said": said, "at": time.time()})
 
 
 def copies() -> None:
@@ -619,6 +626,10 @@ def routes(bp, guard, answer) -> None:
 def main(argv: list[str]) -> int:
     if len(argv) == 4 and argv[1] == "set" and argv[3].isdigit():
         move._write(move.DIR / "asked-standby" / f"{time.time():.3f}.json", {"project": argv[0], "to": argv[2], "every": int(argv[3])})
+        print("asked")
+        return 0
+    if len(argv) == 2 and argv[1] == "update-node":
+        move._write(move.DIR / "asked-standby" / f"{time.time():.3f}.json", {"node": argv[0]})
         print("asked")
         return 0
     if len(argv) == 3 and argv[1] == "hot" and argv[2] in ("on", "off"):
