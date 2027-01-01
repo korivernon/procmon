@@ -9,16 +9,19 @@
 #   Any program on this Mac says how far its job is, at least every 15 minutes
 #   (once a minute is fine; saying the same numbers again keeps the card up):
 #
-#     python3 ~/Development/procmon/jobs.py vitals-reading 4 216 "Vitals: reading documents"
+#     python3 ~/Development/procmon/jobs.py vitals-reading 4 216 "Vitals: reading documents" --now "3 readers working"
 #     python3 ~/Development/procmon/jobs.py vitals-reading finish
+#
+#   --now is what it's doing at the moment, up to 60 characters; left out, the line goes. When it should finish is
+#   worked out from the last hour's pace, or said with --eta (seconds since 1970).
 #
 #   That only writes ~/.config/procmon/jobs/<id>.json. It's a command and not a
 #   web route on purpose: procmon is behind a Cloudflare tunnel, so a visit
 #   from outside also looks like one from this Mac.
 #
-#   COUNTS AND A PLAIN TITLE ONLY. The title goes to Apple's push service and
-#   shows on a locked phone: never a name, a file's name or anything from a
-#   record. Titles are never written to the log.
+#   COUNTS AND PLAIN WORDS ONLY. The title and the now line go to Apple's push
+#   service and show on a locked phone: never a name, a file's name or anything
+#   from a record. Neither is ever written to the log.
 #
 #   The running procmon looks at those files every 10 seconds (loop): it starts
 #   a card by push (the app can be closed), updates it as the count moves, and
@@ -49,6 +52,8 @@ REFRESH = 5 * 60            # the same count is sent again this often, so "updat
 RENEW = 7.5 * 3600          # iOS ends a card at 8 hours
 STAYS = 15 * 60             # how long an ended card stays on the Lock Screen
 FORGET = 24 * 3600
+PACE = 3600                 # the finish is estimated from this much of the past
+PACE_LEAST = 5 * 60         # ...and not before there's this much of it, and three done in it
 
 _lock = threading.Lock()
 
@@ -76,7 +81,15 @@ def _file(job: str) -> Path:
     return DIR / f"{job}.json"
 
 
-def post(job: str, done: int, total: int, title: str = "", now: float | None = None) -> dict:
+def _finish_at(seen: list, left: int) -> float:
+    """When it should be done at the pace of the last hour; 0 while there's too little to go by."""
+    (t0, d0), (t1, d1) = seen[0], seen[-1]
+    if left <= 0 or t1 - t0 < PACE_LEAST or d1 - d0 < 3:
+        return 0
+    return t1 + left * (t1 - t0) / (d1 - d0)
+
+
+def post(job: str, done: int, total: int, title: str = "", doing: str = "", eta: float = 0, now: float | None = None) -> dict:
     """How far it is. A job that had finished or gone quiet starts a new run, and so a new card."""
     now = now or time.time()
     f = _file(job)
@@ -88,7 +101,10 @@ def post(job: str, done: int, total: int, title: str = "", now: float | None = N
         raise ValueError("done is between 0 and the total, and the total is at least 1")
     new = not was or was.get("finished") or now - was.get("at", 0) > QUIET
     DIR.mkdir(parents=True, exist_ok=True)
-    row = {"title": title, "done": done, "total": total, "at": now, "run": int(now) if new else was["run"], "finished": False}
+    seen = [] if new or done < was["done"] else [x for x in was.get("seen", []) if now - x[0] <= PACE]
+    seen.append([round(now), done])
+    row = {"title": title, "done": done, "total": total, "at": now, "run": int(now) if new else was["run"], "finished": False,
+           "now": " ".join(str(doing).split())[:60], "eta": eta or _finish_at(seen, total - done), "seen": seen}
     _write(f, row)
     return row
 
@@ -104,17 +120,23 @@ def finish(job: str, now: float | None = None) -> bool:
 
 def main(argv: list[str]) -> int:
     try:
-        if len(argv) == 2 and argv[1] == "finish":
+        more = {}
+        for flag, key, kind in (("--now", "doing", str), ("--eta", "eta", float)):
+            if flag in argv[:-1]:
+                i = argv.index(flag)
+                more[key] = kind(argv[i + 1])
+                argv = argv[:i] + argv[i + 2:]
+        if len(argv) == 2 and argv[1] == "finish" and not more:
             print("finished" if finish(argv[0]) else "nothing was running under that id")
             return 0
         if len(argv) in (3, 4):
-            r = post(argv[0], int(argv[1]), int(argv[2]), *argv[3:])
+            r = post(argv[0], int(argv[1]), int(argv[2]), *argv[3:], **more)
             print(f"{r['done']} of {r['total']}, {r['total'] - r['done']} left")
             return 0
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2
-    print('usage: jobs.py ID DONE TOTAL ["Title"]   |   jobs.py ID finish', file=sys.stderr)
+    print('usage: jobs.py ID DONE TOTAL ["Title"] [--now "What it is doing"] [--eta SECONDS_SINCE_1970]   |   jobs.py ID finish', file=sys.stderr)
     return 2
 
 
@@ -163,7 +185,8 @@ def forget(device: str) -> None:
 
 def _state(j: dict, phase: str) -> dict:
     """What the card draws (Swift: JobAttributes.ContentState)."""
-    return {"title": j["title"], "done": j["done"], "total": j["total"], "updated": j["at"], "phase": phase}
+    return {"title": j["title"], "done": j["done"], "total": j["total"], "updated": j["at"], "phase": phase,
+            "now": j.get("now") or "", "eta": j.get("eta") or 0}
 
 
 def push_once(now: float | None = None, send=None) -> dict:
@@ -221,9 +244,9 @@ def push_once(now: float | None = None, send=None) -> dict:
                 _edit(lambda s, key=key: s["cards"].pop(key, None))     # so the part below starts a fresh one
                 cards = {k: v for k, v in cards.items() if k != key}
             continue
-        shown = [j["title"], j["done"], j["total"]]
+        shown, line = [j["title"], j["done"], j["total"]], j.get("now") or ""
         moved, since = shown != c.get("shown"), now - c.get("sent", 0)
-        if not (moved and since >= LEAST or since >= REFRESH):
+        if not ((moved or line != c.get("line", "")) and since >= LEAST or since >= REFRESH):
             continue
         # a move goes out at high priority: iOS sits on low-priority ones (seen in the simulator 12/21)
         code, why = send(c["token"], c["environment"], {"aps": {
@@ -231,7 +254,7 @@ def push_once(now: float | None = None, send=None) -> dict:
             "stale-date": int(now) + STALE}}, 10 if moved else 5)
         if code == 200:
             did["updated"] += 1
-            _mark(key, sent=now, shown=shown)
+            _mark(key, sent=now, shown=shown, line=line)
         elif code == 410 or why in native._DEAD:
             did["ended"] += 1
             _mark(key, over=True)           # gone from the phone

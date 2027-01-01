@@ -21,13 +21,10 @@ struct JobLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 6) {
+                        Text(s.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         ProgressView(value: s.fraction).tint(JobRing.color(s))
-                        HStack {
-                            Text(s.title).lineLimit(1)
-                            Spacer()
-                            JobUpdated(s: s, stale: ctx.isStale)
-                        }
-                        .font(.caption)
+                        if let doing = s.doing { Text(doing).font(.caption).lineLimit(1) }
+                        JobFoot(s: s, stale: ctx.isStale)
                     }
                     .padding(.horizontal, 6)
                 }
@@ -71,6 +68,21 @@ struct JobUpdated: View {
     }
 }
 
+/// When it was last heard from, and when it should be done.
+struct JobFoot: View {
+    var s: JobAttributes.ContentState
+    var stale: Bool
+
+    var body: some View {
+        HStack {
+            JobUpdated(s: s, stale: stale)
+            Spacer(minLength: 8)
+            if !stale, let finish = s.finish { Text(finish).foregroundStyle(PM.muted).lineLimit(1) }
+        }
+        .font(.caption2)
+    }
+}
+
 struct LockScreenJob: View {
     var s: JobAttributes.ContentState
     var stale = false
@@ -96,7 +108,8 @@ struct LockScreenJob: View {
                 }
                 .monospacedDigit().lineLimit(1)
                 ProgressView(value: s.fraction).tint(JobRing.color(s))
-                JobUpdated(s: s, stale: stale).font(.caption2)
+                if let doing = s.doing { Text(doing).font(.caption).foregroundStyle(PM.text).lineLimit(1).minimumScaleFactor(0.85) }
+                JobFoot(s: s, stale: stale)
             }
         }
         .padding(16)
@@ -105,7 +118,8 @@ struct LockScreenJob: View {
 }
 
 #Preview("Job", as: .content, using: JobAttributes(job: "sample", run: 0)) { JobLiveActivity() } contentStates: {
-    JobAttributes.ContentState(title: "Vitals: reading documents", done: 4, total: 216, updated: Date.now.timeIntervalSince1970, phase: "running")
+    JobAttributes.ContentState(title: "Vitals: reading documents", done: 4, total: 216, updated: Date.now.timeIntervalSince1970, phase: "running",
+                               now: "3 readers working · about 4 a minute", eta: Date.now.timeIntervalSince1970 + 3200)
     JobAttributes.ContentState(title: "Vitals: reading documents", done: 130, total: 216, updated: Date.now.timeIntervalSince1970, phase: "quiet")
     JobAttributes.ContentState(title: "Vitals: reading documents", done: 216, total: 216, updated: Date.now.timeIntervalSince1970, phase: "done")
 }

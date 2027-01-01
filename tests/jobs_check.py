@@ -62,7 +62,7 @@ check(tell(device=D, token="5a", environment="development") == 200, "a phone's s
 check(go(T + 1) == [("5a", "start")], "the card starts by push")
 a = sent[0][1]
 check(a["attributes"] == {"job": "v", "run": int(T)} and a["attributes-type"] == "JobAttributes" and a["input-push-token"] == 1, "what iOS needs to start it")
-check(a["content-state"] == {"title": "Vitals: reading documents", "done": 4, "total": 216, "updated": T, "phase": "running"}, "title and counts, nothing else")
+check(a["content-state"] == {"title": "Vitals: reading documents", "done": 4, "total": 216, "updated": T, "phase": "running", "now": "", "eta": 0}, "title and counts, nothing else")
 check(a["alert"]["body"] == "212 of 216 left", "the alert")
 check(go(T + 11) == [], "once")
 
@@ -137,11 +137,31 @@ jobs.push_once(now=t + 201, send=slow)
 check(set(json.loads(jobs.STATE.read_text())["phones"]) == {D, "BBBBBBBB-0002"}, "both phones kept")
 check(oct(jobs.STATE.stat().st_mode)[-3:] == "600", "the tokens' file is private")
 
+# ---- what it's doing now, and when it should finish
+b = t + 300
+tell(device="BBBBBBBB-0002", token="6b")
+jobs.post("n", 10, 100, "Now", "3 readers working", now=b)
+go(b)
+tell(device=D, token="cf", job="n", run=int(b))
+go(b + 1)
+state = [a["content-state"] for tok, a, _ in sent if tok == "cf"][0]
+check(state["now"] == "3 readers working" and state["eta"] == 0, "the now line; no guess yet at the finish")
+jobs.post("n", 10, 100, doing="2 readers  working\n" + "x" * 99, now=b + 70)
+go(b + 70)
+mine = [(a, p) for tok, a, p in sent if tok == "cf"]
+check(mine[0][1] == 5 and len(mine[0][0]["content-state"]["now"]) == 60 and "\n" not in mine[0][0]["content-state"]["now"], "a new line alone goes quietly, cut to one short line")
+for m in range(2, 11):
+    r = jobs.post("n", 10 + 2 * m, 100, now=b + 60 * m)
+check(r["now"] == "" and abs(r["eta"] - (b + 600 + 70 / 2 * 60)) < 90, "left out, the line goes; the finish is from the pace: 2 a minute, 70 left")
+check(jobs.post("n", 31, 100, eta=b + 9999, now=b + 660)["eta"] == b + 9999, "or from whoever posts it")
+check(jobs.post("n", 5, 100, now=b + 720)["eta"] == 0, "a count that went back starts the pace over")
+
 # ---- the command, as another program runs it
 home = tmp / "home"
 home.mkdir()
 run = lambda *a: subprocess.run([sys.executable, jobs.__file__, *a], env={"HOME": str(home), "PATH": "/usr/bin"}, cwd="/", capture_output=True, text=True)
 check(run("vitals-reading", "4", "216", "Vitals: reading documents").stdout.strip() == "4 of 216, 212 left", "the command")
-check(json.loads((home / ".config/procmon/jobs/vitals-reading.json").read_text())["done"] == 4, "writes the job's file")
+check(run("vitals-reading", "5", "216", "--now", "3 readers working").stdout.strip() == "5 of 216, 211 left", "with what it is doing")
+check(json.loads((home / ".config/procmon/jobs/vitals-reading.json").read_text())["now"] == "3 readers working", "writes the job's file")
 check(run("vitals-reading", "finish").stdout.strip() == "finished" and run("vitals-reading").returncode == 2, "and finishes it")
 print(f"jobs_check: {ok} checks passed")
