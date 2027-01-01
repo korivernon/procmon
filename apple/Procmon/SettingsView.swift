@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var bedtimeOn = Reminder.shared.on
     @State private var bedtime = Reminder.shared.time
     @State private var live = LiveWindow.shared.on
+    @State private var jobs = JobCards.on
 
     var body: some View {
         NavigationStack {
@@ -34,6 +35,13 @@ struct SettingsView: View {
                                     .font(.caption).foregroundStyle(PM.muted)
                             }
                         }
+                        Toggle(isOn: $jobs) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Progress of long jobs").foregroundStyle(PM.text)
+                                Text("A card with what's done and left, only while a job is running.")
+                                    .font(.caption).foregroundStyle(PM.muted)
+                            }
+                        }
                     }
                     Card(title: "Security") {
                         Toggle(isOn: $model.faceID) {
@@ -57,6 +65,7 @@ struct SettingsView: View {
             .onChange(of: bedtimeOn) { _, v in Reminder.shared.on = v; Task { await Reminder.shared.ensureScheduled() } }
             .onChange(of: bedtime) { _, v in Reminder.shared.time = v; Task { await Reminder.shared.ensureScheduled() } }
             .onChange(of: live) { _, v in Task { await LiveWindow.shared.setOn(v, glance: model.glance) } }
+            .onChange(of: jobs) { _, v in Task { await JobCards.setOn(v) } }
         }
         .preferredColorScheme(.dark)
     }

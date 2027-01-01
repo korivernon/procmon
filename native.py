@@ -31,6 +31,7 @@
 #            APNS_KEY_ID / APNS_TEAM_ID, the same .p8 pomtrader uses) and sent
 #            with the system curl over HTTP/2, so procmon needs no new
 #            packages.
+#   Jobs     a card for any long job's progress, fed by a command: jobs.py.
 # ----------------------------------------------------------------------------
 
 from __future__ import annotations
@@ -394,6 +395,9 @@ def push_loop(interval: int = 60) -> None:
 
 def start() -> None:
     threading.Thread(target=push_loop, daemon=True, name="native-push").start()
+    if push_ready():
+        from procmon import jobs
+        threading.Thread(target=jobs.loop, daemon=True, name="job-cards").start()
 
 
 # ---- routes ----------------------------------------------------------------------------------------------------
@@ -480,6 +484,13 @@ def app_activity():
         env = b.get("environment") if b.get("environment") in HOSTS else "production"
         register_activity(tok, env, "start" if b.get("kind") == "start" else "update")
     return jsonify({"ok": True, "push": push_ready()})
+
+
+@bp.route("/api/app/job-card", methods=["POST", "DELETE"])
+@_app_only
+def app_job_card():
+    from procmon import jobs
+    return jobs.route()
 
 
 def register(app, check: Callable[[str, str, str], tuple]) -> None:

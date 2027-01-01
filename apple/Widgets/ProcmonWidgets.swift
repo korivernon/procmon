@@ -10,6 +10,7 @@ struct ProcmonWidgets: WidgetBundle {
     var body: some Widget {
         WindowWidget()
         WindowLiveActivity()
+        JobLiveActivity()
     }
 }
 

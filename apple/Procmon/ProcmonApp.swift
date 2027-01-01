@@ -11,6 +11,8 @@ struct ProcmonApp: App {
     @StateObject private var model = AppModel()
     @Environment(\.scenePhase) private var phase
 
+    init() { JobCards.start() }         // here, not in a view: iOS also launches the app in the background for a card
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -92,6 +94,7 @@ final class AppModel: ObservableObject {
             glance = g
             error = nil
             await LiveWindow.shared.sync(g)
+            await JobCards.sendStart()
         } catch let e as APIError where e.signedOut {
             await signOut()
         } catch {
@@ -110,6 +113,7 @@ final class AppModel: ObservableObject {
 
     func signOut() async {
         await LiveWindow.shared.endAll(forgetStart: true)
+        await JobCards.stop()
         await API.signOut()
         signedIn = false
         locked = false

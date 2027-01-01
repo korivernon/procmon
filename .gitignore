@@ -9,4 +9,5 @@ parked.tmp
 parked.done.tmp
 app_tokens.json
 app_activities.json
+app_jobs.json
 *.tmp
