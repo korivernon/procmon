@@ -68,6 +68,21 @@ class Stop(Exception):
 
 # ============================================================================ on either computer
 
+TRIES = 20 if os.name == "nt" else 1                    # a second in all
+
+
+def _patient(do):
+    """Windows won't replace a file another program is just reading, nor open one that is just being replaced ("Access is denied"). It's
+    over in a moment. On 1/1/2027 at 2:17 the first refusal ended the program behind Top Gun's site, and the site was down until 5:47."""
+    for left in range(TRIES - 1, -1, -1):
+        try:
+            return do()
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.05)
+
+
 def _write(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
@@ -76,12 +91,12 @@ def _write(path: Path, data) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=1)
-    os.replace(tmp, path)
+    _patient(lambda: os.replace(tmp, path))
 
 
 def _read(path: Path) -> dict:
     try:
-        return json.loads(path.read_text())
+        return json.loads(_patient(path.read_text))
     except (OSError, ValueError):
         return {}
 

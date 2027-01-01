@@ -547,8 +547,12 @@ class Runner:
                 return _who(p.pid) if p and p.poll() is None else None
             except psutil.Error:
                 return None
-        move._write(_status(self.project), {"runner": _who(os.getpid()), "at": time.time(), "in": bool(self.connector and self.connector.poll() is None),
-                                            "why": self.why, "out": True, "connector": who(self.connector), "app": [w for p in self.apps if (w := who(p))]})
+        said = {"runner": _who(os.getpid()), "at": time.time(), "in": bool(self.connector and self.connector.poll() is None),
+                "why": self.why, "out": True, "connector": who(self.connector), "app": [w for p in self.apps if (w := who(p))]}
+        try:
+            move._write(_status(self.project), said)
+        except OSError as e:                            # a note for procmon, written again in a moment: never worth ending the site for
+            print(f"status not written: {e}", flush=True)
 
     async def run(self) -> None:
         self.say()
