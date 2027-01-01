@@ -21,15 +21,27 @@
 from __future__ import annotations
 
 import os
+import re
 from contextlib import contextmanager
+from pathlib import Path
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-DATABASE_URL = os.environ.get(
-    "PROCMON_DATABASE_URL",
-    "postgresql+psycopg2://admin@127.0.0.1:5433/postgres",
-)
+
+
+def _from_env_file():
+    """The address in procmon's own .env. Scripts that only borrow this module (the nightly restart, release scripts) don't load that
+    file, and went to the default below: since 1/1/2027 that's the old database, where nobody would see what they wrote."""
+    try:
+        text_ = (Path(__file__).resolve().parent / ".env").read_text()
+    except OSError:
+        return None
+    found = re.search(r"""(?m)^\s*(?:export\s+)?PROCMON_DATABASE_URL\s*=\s*["']?([^\s"'#]+)""", text_)
+    return found and found[1]
+
+
+DATABASE_URL = os.environ.get("PROCMON_DATABASE_URL") or _from_env_file() or "postgresql+psycopg2://admin@127.0.0.1:5433/postgres"
 # procmon itself follows the machine's database host/port (PROCMON_DB_HOST / PROCMON_DB_PORT), like every process
 # it starts.
 from procmon import machine as _machine  # noqa: E402

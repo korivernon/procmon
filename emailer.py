@@ -68,11 +68,21 @@ def _encryption_key() -> str:
     raise EmailError(f"SETTINGS_ENCRYPTION_KEY not set and not found in {POMTRADER_ENV_PATH}")
 
 
+def _pomtrader_db(get_session):
+    """Where pomtrader's tables are: PROCMON_POMTRADER_URL (its own database since January 2027), else the one procmon uses."""
+    url = os.environ.get("PROCMON_POMTRADER_URL")
+    if not url:
+        return get_session()
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+    return create_engine(url, poolclass=NullPool, connect_args={"connect_timeout": 8}).connect()
+
+
 def _smtp_settings() -> dict:
     # Late import so a procmon that never emails never touches the DB for this.
     from procmon.db import get_session
 
-    with get_session() as db:
+    with _pomtrader_db(get_session) as db:
         row = db.execute(text(
             # profile_id IS NULL is the original pre-profiles row -- same
             # credentials, still the canonical default config

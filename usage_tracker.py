@@ -85,6 +85,31 @@ def _delta(total: Optional[int], previous_total: Optional[int]) -> int:
     return total - previous_total
 
 
+def _service_of(table: str) -> Optional[str]:
+    """Since January 2027 each app has a database of its own, found by name (databases/layout.json, ~/.pg_service.conf).
+    None while the app's tables are still where procmon's are."""
+    import json
+    from pathlib import Path
+    try:
+        moved = json.loads((Path.home() / ".config/databases/switched.json").read_text())
+    except (OSError, ValueError):
+        return None
+    name = moved.get(table.split(".")[0])
+    return None if name == "procmon" else name
+
+
+def _size_there(table: str) -> int:
+    import psycopg2
+    service = _service_of(table)
+    c = psycopg2.connect(f"service={service} connect_timeout=5 application_name=procmon-sizes")
+    try:
+        with c.cursor() as k:
+            k.execute("SELECT pg_total_relation_size(CAST(%s AS regclass))", (table,))
+            return int(k.fetchone()[0])
+    finally:
+        c.close()
+
+
 def _db_tables_size(db, tables: list[str]) -> Optional[int]:
     """
     Sums pg_total_relation_size() (includes indexes and TOAST, not just
@@ -117,6 +142,10 @@ def _db_tables_size(db, tables: list[str]) -> Optional[int]:
         if not table:
             continue
         try:
+            if _service_of(table):
+                total += _size_there(table)
+                any_ok = True
+                continue
             with db.begin_nested():
                 size = db.execute(
                     text("SELECT pg_total_relation_size(CAST(:t AS regclass))"), {"t": table}
