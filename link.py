@@ -457,6 +457,8 @@ def link_loop(app):
 def start(app) -> None:
     if os.environ.get("PROCMON_HUB_URL") and os.environ.get("PROCMON_HUB_TOKEN"):
         threading.Thread(target=link_loop, args=(app,), daemon=True, name="procmon-hub-link").start()
+        from procmon import hot
+        hot.start()         # its hot/hot programs are kept running here too (move.watch does it on the hub only)
 
 
 def register(app) -> None:
